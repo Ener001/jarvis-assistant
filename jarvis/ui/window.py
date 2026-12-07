@@ -84,6 +84,7 @@ class JarvisWindow(QWidget):
         self._hide_timer = QTimer(self, singleShot=True, timeout=self.fade_out)
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setEasingCurve(QEasingCurve.InOutQuad)
+        self._fade.finished.connect(self._on_fade_finished)
 
         bus.state_changed.connect(self.on_state)
         bus.mic_level.connect(self.orb.set_level)
@@ -152,12 +153,12 @@ class JarvisWindow(QWidget):
         self._fade.setDuration(600)
         self._fade.setStartValue(self.windowOpacity())
         self._fade.setEndValue(0.0)
-        try:
-            self._fade.finished.disconnect()
-        except (RuntimeError, TypeError):
-            pass
-        self._fade.finished.connect(self.hide)
         self._fade.start()
+
+    def _on_fade_finished(self):
+        # reveal() stops the animation without emitting finished, so this only runs after a full fade-out
+        if self.windowOpacity() <= 0.01:
+            self.hide()
 
     def toggle_visible(self):
         self.fade_out() if self.isVisible() else self.reveal()
