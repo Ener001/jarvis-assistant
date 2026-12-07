@@ -93,6 +93,25 @@ times and read five sentences (English or Turkish). Restart Jarvis afterwards. W
 Every time you wake Jarvis, by voice or hotkey, it says "Online." (`audio.wake_ack`; set it to `""` for a
 chime instead). Every exchange is appended to `logs/history.md` (tray → **Open history**).
 
+## Call Jarvis from your phone
+
+Talk to the Jarvis on your PC from anywhere, through your phone's browser — like a phone call.
+
+1. Install [Tailscale](https://tailscale.com/download) on the PC **and** the phone, signed in to the same account.
+2. Tray icon → **Connect phone…** → **Enable phone access** (runs `tailscale serve --bg http://127.0.0.1:8765` once;
+   the first time Tailscale may ask you to allow HTTPS/Serve for your tailnet in the browser).
+3. Scan the QR code with the phone, tap **Call**, allow the microphone. Optionally "Add to Home Screen".
+
+During a call you don't need "Hey Jarvis": just talk; Jarvis answers on the phone and keeps listening
+(`remote.follow_up_s`). **Talk** starts/finishes a turn or stops Jarvis mid-answer, **Mute** pauses your mic,
+and risky actions show Allow/Deny on the phone. The PC's own microphone is ignored while a call is active.
+
+Security: the server listens on `127.0.0.1` only; Tailscale makes it reachable, over HTTPS, from your own
+devices only, and every connection must carry the secret pairing key from the QR code
+(`data/remote_token.txt`; **New pairing key** in the dialog revokes old links). Disable it with
+`remote: {enabled: false}`. Limits: the PC must be on with Jarvis running, and iPhones stop the
+microphone when the screen locks (the call screen keeps the screen awake).
+
 ## Screen understanding
 
 - The screenshot is taken of the window that was active when you spoke. Jarvis's window never takes focus,
@@ -141,7 +160,7 @@ commands:
     action: {type: powershell, command: "start code; start chrome https://mail.google.com"}
 ```
 
-Action types: `open_app`, `open_url`, `powershell` (trusted, because you wrote it), `keys`, and `prompt`
+Action types: `open_app` (`target` can be a list, or a full `.exe` path), `open_url`, `powershell` (trusted, because you wrote it), `keys`, and `prompt`
 (sends a fixed prompt to Claude, optionally with the screen). `hotkeys` accept `toggle`, `prompt` and
 `show_window`.
 

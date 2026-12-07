@@ -75,6 +75,14 @@ ui:
   orb_size: 200
   show_text: true                 # text under the orb (status, what you said, answers); also in the right-click menu
 
+remote:
+  # Call Jarvis from your phone's browser (tray menu -> "Connect phone…").
+  # The server only listens on this PC; Tailscale ("tailscale serve") makes it reachable,
+  # with HTTPS, from your own devices only. Pairing uses a secret token in the link/QR code.
+  enabled: true
+  port: 8765
+  follow_up_s: 8                  # during a call, keep listening this long after each answer
+
 safety:
   shell_mode: confirm_writes      # confirm_all | confirm_writes | auto  (blocked commands never run)
   confirm_input_automation: true  # ask before typing/clicking/pressing keys on your behalf
@@ -83,7 +91,7 @@ safety:
   audit_log: true
 
 # Voice commands handled locally (no LLM round-trip). Matched fuzzily against what you say.
-# action.type: open_app | open_url | powershell | keys | prompt
+# action.type: open_app | open_url | powershell | keys | prompt   (open_app target: one app, a list, or a full .exe path)
 commands:
   - phrases: ["lock my computer", "lock the screen", "lock the computer"]
     say: "Locking up."

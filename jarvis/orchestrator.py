@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import logging
+import os
 import threading
 import webbrowser
 from datetime import datetime
@@ -49,6 +50,8 @@ class Orchestrator:
         self._confirm_future: asyncio.Future | None = None
         self._ack_pcm = None   # pre-generated "Online." reply played on every wake
         self._thread: threading.Thread | None = None
+        self.remote = None          # RemoteServer (phone calls), if enabled
+        self.call = None            # the phone currently in a call
 
     # ------------------------------------------------------------ thread-safe API (UI thread)
     def start(self):
@@ -92,6 +95,7 @@ class Orchestrator:
         self.stt = make_stt(cfg, self.lang)
         self.router = AudioRouter(cfg.audio.input_device, on_level=self._on_mic_level)
         self.router.on_wake = lambda: self.trigger("wake")
+        self.router.on_voice = lambda: self.trigger("voice")   # phone call: speech starts a turn
         try:
             self.router.start()
         except Exception as e:
@@ -120,9 +124,12 @@ class Orchestrator:
             log.exception("STT failed to load")
             self.bus.notify.emit("Speech recognition", f"Whisper failed to load: {e}")
         await self._load_voice_profile()
+        await self._start_remote()
         self.set_state(State.IDLE)
         self.speaker.say(self.lang.t("ready"))
         await self._stop.wait()
+        if self.remote:
+            await self.remote.stop()
         self.router.stop()
         self.player.close()
 
@@ -146,6 +153,47 @@ class Orchestrator:
             log.exception("voice profile failed to load")
             self.bus.notify.emit("Voice profile", f"Couldn't load your voice profile: {e}")
 
+    async def _start_remote(self):
+        if not (self.cfg.get("remote") or {}).get("enabled", False):
+            return
+        try:
+            from .remote.server import RemoteServer
+            self.remote = RemoteServer(self, self.cfg, self.bus)
+            await self.remote.start()
+        except Exception as e:
+            log.exception("phone call server failed to start")
+            self.remote = None
+            self.bus.notify.emit("Phone calls", f"Couldn't start the phone call server: {e}")
+
+    # ------------------------------------------------------------ phone calls (engine loop)
+    def remote_begin(self, client):
+        if self.call is not None and self.call is not client:
+            self.remote_end(self.call)
+        if self.state in (State.THINKING, State.SPEAKING, State.CONFIRM, State.LISTENING):
+            self._interrupt()
+        self.call = client
+        self.player.stop()
+        self.player.remote = client
+        self.router.set_external(True)
+        if self.state != State.LOADING:
+            self.set_state(State.IDLE)               # the interrupted turn is cancelled
+        log.info("phone call started")
+        self.bus.notify.emit("Phone call", "Your phone is connected to Jarvis.")
+        self._on_trigger("call", None, False)       # "Online." on the phone, then listen
+
+    def remote_end(self, client):
+        if self.call is not client:
+            return
+        if self._task and not self._task.done():
+            self._task.cancel()
+        self.speaker.interrupt()
+        self.player.remote = None
+        self.call = None
+        self.router.set_external(False)
+        log.info("phone call ended")
+        if self.state != State.LOADING:
+            self.set_state(State.IDLE)
+
     # ------------------------------------------------------------ state
     def set_state(self, state: State):
         self.state = state
@@ -153,8 +201,10 @@ class Orchestrator:
         if not hasattr(self, "router"):
             return
         if state == State.IDLE:
-            self.router.set_mode(AudioRouter.MODE_WAKE if self.wake_enabled else AudioRouter.MODE_OFF)
-        elif state == State.SPEAKING and self.cfg.wake_word.interrupt_while_speaking and self.wake_enabled:
+            on = self.wake_enabled or self.call is not None   # in a call, speech itself wakes Jarvis
+            self.router.set_mode(AudioRouter.MODE_WAKE if on else AudioRouter.MODE_OFF)
+        elif (state == State.SPEAKING and self.cfg.wake_word.interrupt_while_speaking and self.wake_enabled
+              and self.call is None):
             self.router.set_mode(AudioRouter.MODE_WAKE)
         elif state in (State.THINKING, State.SPEAKING):
             self.router.set_mode(AudioRouter.MODE_OFF)
@@ -177,17 +227,20 @@ class Orchestrator:
         if self.state == State.LOADING:
             return
         if self.state == State.LISTENING and prompt is None:
-            if source != "wake":
+            if source not in ("wake", "voice", "call"):
                 self.router.finish_recording()   # hotkey while listening = "I'm done talking"
             return
         if self.state in (State.THINKING, State.SPEAKING, State.CONFIRM):
+            if source == "voice":
+                return                           # echo of our own voice on the phone, not a new turn
             self._interrupt()
             if source != "wake" and prompt is None:
                 return                           # hotkey while busy = stop
         self.bus.clear_annotations.emit()
         self.bus.show_window.emit()
         self.ctx.fg_hwnd = screen.foreground_window()
-        self._task = asyncio.create_task(self._interaction(prompt, with_screen))
+        # "voice" = the caller already started talking: record straight away, no "Online."
+        self._task = asyncio.create_task(self._interaction(prompt, with_screen, chime=source != "voice"))
 
     def _interrupt(self):
         if self._task and not self._task.done():
@@ -197,14 +250,19 @@ class Orchestrator:
         self.bus.status.emit(self.lang.t("interrupted"))
 
     # ------------------------------------------------------------ one interaction
-    async def _interaction(self, prompt: str | None, with_screen: bool, follow_up: bool = False):
+    def _follow_up_s(self) -> float:
+        if self.call is not None:
+            return float(self.cfg.remote.get("follow_up_s", 8) or 0)
+        return float(self.cfg.audio.follow_up_s or 0)
+
+    async def _interaction(self, prompt: str | None, with_screen: bool, follow_up: bool = False, chime: bool = True):
         try:
             text = prompt
-            if text is not None and not follow_up and self._ack_pcm is not None:
+            if text is not None and not follow_up and self._ack_pcm is not None and self.call is None:
                 self.player.enqueue(self._ack_pcm)   # acknowledge, then get straight to work
             if text is None:
-                audio = await self._listen(self.cfg.audio.follow_up_s if follow_up else self.cfg.audio.no_speech_timeout_s,
-                                           chime=not follow_up)
+                audio = await self._listen(self._follow_up_s() if follow_up else self.cfg.audio.no_speech_timeout_s,
+                                           chime=chime and not follow_up)
                 if audio is None:
                     return
                 self.set_state(State.THINKING)
@@ -220,7 +278,7 @@ class Orchestrator:
             else:
                 answer = await self._ask_llm(text, with_screen or self.lang.mentions_screen(text))
                 self._write_history(text, answer)
-            if self.cfg.audio.follow_up_s and self.cfg.audio.follow_up_s > 0:
+            if self._follow_up_s() > 0:
                 await self._interaction(None, False, follow_up=True)
         except asyncio.CancelledError:
             raise
@@ -369,7 +427,17 @@ class Orchestrator:
         if best.get("say"):
             self.speaker.say(best.say)
         if action.type == "open_app":
-            await self.registry.execute("open_application", {"name": action.target}, self.ctx)
+            # target: one app, or a list of them; a full path (C:\...\app.exe) is started directly
+            targets = action.target if isinstance(action.target, list) else [action.target]
+            for target in targets:
+                target = str(target)
+                if "\\" in target or "/" in target:
+                    try:
+                        os.startfile(target)
+                    except OSError as e:
+                        log.warning("couldn't start %s: %s", target, e)
+                else:
+                    await self.registry.execute("open_application", {"name": target}, self.ctx)
         elif action.type == "open_url":
             webbrowser.open(action.url)
         elif action.type == "powershell":   # written by the user in config.yaml -> trusted

@@ -8,6 +8,11 @@ PortAudio callback itself.
 With a voice profile loaded (see jarvis/speech/voiceprint.py), other people's speech is
 treated like silence: it neither wakes Jarvis nor keeps a recording going, and it is cut
 out of what gets transcribed.
+
+During a phone call (`external = True`) the local microphone is ignored and frames come
+from the phone via push_external(). The voice profile is not applied then (the phone's mic
+sounds different, and the caller is already authenticated); instead any speech in idle mode
+starts a turn (`on_voice`), like talking on a call.
 """
 from __future__ import annotations
 
@@ -126,12 +131,15 @@ class AudioRouter:
         self.voiceprint = None                # VoicePrint, set once a profile is loaded
         self.on_wake: Callable[[], None] | None = None
         self.on_burst: Callable[[np.ndarray], None] | None = None   # short speech bursts while idle
+        self.on_voice: Callable[[], None] | None = None   # speech started while idle (phone calls)
+        self.external = False                 # True during a phone call: frames come from push_external()
+        self._vad_run = 0
         self._q: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
         self._mode = self.MODE_OFF
         self._lock = threading.Lock()
         self._recorder: UtteranceRecorder | None = None
         self._rec_done: Callable[[str, np.ndarray], None] | None = None
-        self._preroll = collections.deque(maxlen=4)
+        self._preroll = collections.deque(maxlen=6)
         self._history = collections.deque(maxlen=25)   # last 2 s, for checking who said the wake word
         self._burst: list[np.ndarray] = []
         self._burst_quiet = 0
@@ -158,10 +166,34 @@ class AudioRouter:
             self._stream.close()
 
     def _callback(self, indata, frames, time_info, status):
+        if self.external:
+            return
         try:
             self._q.put_nowait(indata[:, 0].copy())
         except queue.Full:
             pass
+
+    def push_external(self, frame: np.ndarray):
+        """Feed one 1280-sample int16 frame from a remote caller."""
+        if self.external:
+            try:
+                self._q.put_nowait(frame)
+            except queue.Full:
+                pass
+
+    def set_external(self, on: bool):
+        with self._lock:
+            self.external = on
+            self._recorder, self._rec_done, self._mode = None, None, self.MODE_OFF
+            self._burst, self._burst_quiet, self._vad_run = [], 0, 0
+        while not self._q.empty():          # don't mix the two sources
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                break
+        self._preroll.clear()
+        self._history.clear()
+        self._noise = 300.0
 
     # ---- modes -----------------------------------------------------------
     def set_mode(self, mode: str):
@@ -169,7 +201,7 @@ class AudioRouter:
             if mode != self.MODE_RECORD:
                 self._recorder, self._rec_done = None, None
             self._mode = mode
-            self._burst, self._burst_quiet = [], 0
+            self._burst, self._burst_quiet, self._vad_run = [], 0, 0
             if mode == self.MODE_WAKE and self.wake_detector:
                 self.wake_detector.reset()
 
@@ -178,7 +210,7 @@ class AudioRouter:
         """Start recording one utterance; `done(reason, audio)` is called from the worker thread."""
         with self._lock:
             self._recorder = UtteranceRecorder(self._noise, silence_ms, max_s, timeout_s, list(self._preroll),
-                                               self.voiceprint)
+                                               None if self.external else self.voiceprint)
             self._rec_done = done
             self._mode = self.MODE_RECORD
 
@@ -226,6 +258,14 @@ class AudioRouter:
                         cb(result, rec.audio())
 
     def _wake_frame(self, frame: np.ndarray, level: float):
+        if self.external:
+            # phone call: no wake word needed, speech itself starts the turn
+            loud = level > max(self._noise * 3.0, 350.0)
+            self._vad_run = self._vad_run + 1 if loud else 0
+            if self._vad_run >= 2 and self.on_voice:
+                self.set_mode(self.MODE_OFF)
+                self.on_voice()
+            return
         # 1) openWakeWord (fast path) — confirmed against the voice profile when there is one
         if self.wake_detector:
             try:

@@ -1,0 +1,245 @@
+"use strict";
+// Jarvis phone call screen. Talks to jarvis/remote/server.py over one WebSocket:
+//   phone -> PC: binary int16 16 kHz frames (mic), JSON {type: call_start|call_end|talk|stop|text|confirm}
+//   PC -> phone: binary int16 24 kHz PCM (speech), JSON events (state, transcript, response, ...)
+
+const $ = (id) => document.getElementById(id);
+const PALETTE = {           // same colours as the desktop orb (jarvis/ui/orb.py)
+  offline:   ["#3a3f4d", "#5b6275", 0.02, 0.2],
+  loading:   ["#6b7a99", "#a6b3d1", 0.025, 0.4],
+  idle:      ["#3a6df0", "#23d5ff", 0.035, 0.25],
+  listening: ["#00e5ff", "#2bffb8", 0.060, 0.6],
+  thinking:  ["#8a5cff", "#ff4fd8", 0.080, 2.2],
+  speaking:  ["#4d8bff", "#b8f2ff", 0.050, 0.8],
+  confirm:   ["#ffb02e", "#ff6a3d", 0.060, 0.9],
+  error:     ["#ff3b5c", "#ff8a3d", 0.050, 0.5],
+};
+const LABEL = { idle: "Ready", listening: "Listening", thinking: "Thinking", speaking: "Speaking",
+                confirm: "Waiting for your OK", loading: "Starting up", offline: "Offline" };
+
+// ---------------------------------------------------------------- pairing token
+let token = null;
+const m = location.hash.match(/token=([A-Za-z0-9_\-]+)/);
+if (m) { localStorage.setItem("jarvis_token", m[1]); history.replaceState(null, "", location.pathname); }
+token = localStorage.getItem("jarvis_token");
+
+// ---------------------------------------------------------------- state
+let ws = null, connected = false, inCall = false, muted = false, state = "offline";
+let ctx = null, micStream = null, micNode = null, micAnalyser = null, outGain = null, outAnalyser = null;
+let nextTime = 0, sources = [], wakeLock = null, retry = 1000;
+
+function toast(text, ms = 3000) {
+  const t = $("toast"); t.textContent = text; t.style.display = "block";
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.style.display = "none"), ms);
+}
+
+function setState(s) {
+  state = PALETTE[s] ? s : "idle";
+  $("state").textContent = LABEL[state] || state;
+}
+
+function updateButtons() {
+  $("conn").className = connected ? "on" : "";
+  $("conn").querySelector("span").textContent = connected ? (inCall ? "in call" : "connected") : "offline";
+  $("call").disabled = !connected;
+  $("call").textContent = inCall ? "Hang up" : "Call";
+  $("call").classList.toggle("hang", inCall);
+  for (const id of ["talk", "mute", "text", "send"]) $(id).disabled = !inCall;
+  $("mute").classList.toggle("on", muted);
+  $("mute").textContent = muted ? "Unmute" : "Mute";
+}
+
+// ---------------------------------------------------------------- websocket
+function connect() {
+  if (!token) { $("pair").style.display = "block"; return; }
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { connected = true; retry = 1000; updateButtons(); };
+  ws.onmessage = (e) => (typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playPcm(e.data));
+  ws.onclose = (e) => {
+    const wasCall = inCall;
+    connected = false; ws = null;
+    if (inCall) endCall(false);
+    setState("offline"); updateButtons();
+    if (wasCall) toast("Call dropped — reconnecting…");
+    setTimeout(connect, retry); retry = Math.min(retry * 2, 15000);
+  };
+}
+
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+function onEvent(ev) {
+  switch (ev.type) {
+    case "hello": $("name").textContent = ev.name || "Jarvis"; document.title = ev.name || "Jarvis"; setState(ev.state); break;
+    case "state": setState(ev.value); break;
+    case "transcript": $("you").textContent = ev.text ? `“${ev.text}”` : ""; break;
+    case "response": $("answer").innerHTML = markdown(ev.text || ""); $("log").scrollTop = 1e9; break;
+    case "status": $("status").textContent = ev.text || ""; break;
+    case "confirm_request": $("confirmText").textContent = ev.text; $("confirm").style.display = "block"; break;
+    case "confirm_done": $("confirm").style.display = "none"; break;
+    case "notify": toast(`${ev.title}: ${ev.text}`, 4000); break;
+    case "stop_audio": stopPlayback(); break;
+  }
+}
+
+// ---------------------------------------------------------------- call
+async function startCall() {
+  try {
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+    await ctx.resume();
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+    await ctx.audioWorklet.addModule("/static/worklet.js");
+    const src = ctx.createMediaStreamSource(micStream);
+    micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 512;
+    micNode = new AudioWorkletNode(ctx, "downsampler");
+    micNode.port.onmessage = (e) => { if (inCall && !muted && ws && ws.readyState === 1) ws.send(e.data); };
+    const sink = ctx.createGain(); sink.gain.value = 0;            // keeps the worklet running, silently
+    src.connect(micAnalyser); src.connect(micNode); micNode.connect(sink); sink.connect(ctx.destination);
+    if (!outGain) {
+      outGain = ctx.createGain(); outAnalyser = ctx.createAnalyser(); outAnalyser.fftSize = 512;
+      outGain.connect(outAnalyser); outAnalyser.connect(ctx.destination);
+    }
+    inCall = true; muted = false; updateButtons();
+    send({ type: "call_start" });
+    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
+  } catch (err) {
+    console.error(err);
+    toast(window.isSecureContext ? `Microphone unavailable: ${err.message || err}` :
+          "The microphone needs HTTPS — open the https://….ts.net link from the QR code.", 6000);
+    endCall(false);
+  }
+}
+
+function endCall(notify = true) {
+  if (notify) send({ type: "call_end" });
+  inCall = false;
+  stopPlayback();
+  if (micNode) { micNode.port.onmessage = null; micNode.disconnect(); micNode = null; }
+  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
+  micAnalyser = null;
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  $("confirm").style.display = "none";
+  updateButtons();
+}
+
+// ---------------------------------------------------------------- playback (24 kHz int16)
+function playPcm(buf) {
+  if (!ctx || !inCall) return;
+  const pcm = new Int16Array(buf);
+  const audio = ctx.createBuffer(1, pcm.length, 24000);
+  const ch = audio.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = ctx.createBufferSource();
+  src.buffer = audio; src.connect(outGain);
+  const t = Math.max(ctx.currentTime + 0.06, nextTime);
+  src.start(t); nextTime = t + audio.duration;
+  sources.push(src);
+  src.onended = () => { sources = sources.filter((s) => s !== src); };
+}
+
+function stopPlayback() {
+  for (const s of sources) { try { s.stop(); } catch (_) {} }
+  sources = []; nextTime = 0;
+}
+
+// ---------------------------------------------------------------- tiny markdown (escaped first)
+function esc(s) { return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
+}
+function markdown(md) {
+  const out = [], lines = md.split("\n");
+  let code = null, para = [];
+  const flush = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; } };
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      if (code === null) { flush(); code = []; } else { out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`); code = null; }
+    } else if (code !== null) code.push(line);
+    else if (/^\s*$/.test(line)) flush();
+    else if (/^\s*---+\s*$/.test(line)) { flush(); out.push("<hr>"); }
+    else if (/^#{1,6}\s/.test(line)) { flush(); out.push(`<p><b>${inline(line.replace(/^#+\s*/, ""))}</b></p>`); }
+    else para.push(line.replace(/^\s*[-*]\s+/, "• "));
+  }
+  if (code !== null) out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);
+  flush();
+  return out.join("");
+}
+
+// ---------------------------------------------------------------- orb
+const canvas = $("orb"), g = canvas.getContext("2d");
+let c1 = [58, 63, 77], c2 = [91, 98, 117], wobble = 0.02, spin = 0.2, level = 0, angle = 0, last = performance.now();
+const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const lerp = (a, b, t) => a + (b - a) * t;
+function rms(an) {
+  if (!an) return 0;
+  const d = new Float32Array(an.fftSize); an.getFloatTimeDomainData(d);
+  let s = 0; for (const v of d) s += v * v; return Math.sqrt(s / d.length);
+}
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const [p, s, w, sp] = PALETTE[state];
+  const P = hex(p), S = hex(s);
+  c1 = c1.map((v, i) => lerp(v, P[i], 0.08)); c2 = c2.map((v, i) => lerp(v, S[i], 0.08));
+  wobble = lerp(wobble, w, 0.08); spin = lerp(spin, sp, 0.08);
+  let target = 0;
+  if (state === "speaking") target = Math.min(1, rms(outAnalyser) * 6);
+  else if (state === "listening" || state === "confirm") target = muted ? 0 : Math.min(1, rms(micAnalyser) * 8);
+  level = lerp(level, target, target > level ? 0.35 : 0.08);
+  angle += spin * dt;
+
+  const W = canvas.width, cx = W / 2, cy = W / 2, R = W * 0.3 * (1 + level * 0.12);
+  g.clearRect(0, 0, W, W);
+  const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+  // halo
+  let gr = g.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * 1.65);
+  gr.addColorStop(0, rgba(c1, 0.35 + level * 0.25)); gr.addColorStop(1, rgba(c1, 0));
+  g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, R * 1.65, 0, Math.PI * 2); g.fill();
+  // wobbling body
+  const t = now / 1000;
+  g.beginPath();
+  for (let i = 0; i <= 96; i++) {
+    const a = (i / 96) * Math.PI * 2;
+    const r = R * (1 + (wobble + level * 0.06) * (Math.sin(a * 3 + t * 1.7 + angle) * 0.6 + Math.sin(a * 5 - t * 2.3) * 0.4));
+    const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  const ox = Math.cos(angle) * R * 0.25, oy = Math.sin(angle) * R * 0.25;
+  gr = g.createRadialGradient(cx + ox, cy + oy, R * 0.05, cx, cy, R * 1.05);
+  gr.addColorStop(0, rgba(c2.map((v) => lerp(v, 255, 0.22)), 0.62));
+  gr.addColorStop(0.45, rgba(c2, 0.30 + level * 0.2));
+  gr.addColorStop(1, rgba(c1, 0.85));
+  g.fillStyle = gr; g.fill();
+  // core
+  gr = g.createRadialGradient(cx, cy, 0, cx, cy, R * 0.55);
+  gr.addColorStop(0, `rgba(255,255,255,${(45 + 90 * level) / 255})`); gr.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, R * 0.55, 0, Math.PI * 2); g.fill();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------------------------------------------------------------- controls
+$("call").onclick = () => (inCall ? endCall() : startCall());
+$("talk").onclick = () => send({ type: "talk" });
+$("orb").onclick = () => { if (inCall) send({ type: "talk" }); };
+$("mute").onclick = () => { muted = !muted; updateButtons(); };
+$("allow").onclick = () => send({ type: "confirm", ok: true });
+$("deny").onclick = () => send({ type: "confirm", ok: false });
+$("ask").onsubmit = (e) => {
+  e.preventDefault();
+  const t = $("text").value.trim();
+  if (t) { send({ type: "text", text: t }); $("text").value = ""; $("text").blur(); }
+};
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState === "visible" && inCall) {   // the OS drops the lock when hidden
+    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
+  }
+});
+window.addEventListener("pagehide", () => { if (inCall) send({ type: "call_end" }); });
+
+setState("offline"); updateButtons(); connect();

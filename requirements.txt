@@ -34,3 +34,7 @@ truststore>=0.9
 
 # Speaker verification (voice profile)
 sherpa-onnx>=2.0
+
+# Phone calls (remote call screen served over Tailscale)
+aiohttp>=3.9
+qrcode>=7.4

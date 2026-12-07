@@ -130,6 +130,17 @@ def main():
         subprocess.Popen([str(console_python), "-m", "jarvis.enroll"], cwd=str(ROOT_DIR),
                          creationflags=subprocess.CREATE_NEW_CONSOLE)
     menu.addAction(QAction("Train my voice…", menu, triggered=train_voice))
+
+    def connect_phone():
+        from .ui.phone_dialog import PhoneDialog
+        dlg = PhoneDialog(orch, int((cfg.get("remote") or {}).get("port", 8765)))
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        window._phone_dialog = dlg   # keep a reference while it's open
+
+    menu.addAction(QAction("Connect phone…", menu, triggered=connect_phone))
     menu.addSeparator()
     menu.addAction(QAction("Open config.yaml", menu, triggered=lambda: os.startfile(USER_PATH)))
 

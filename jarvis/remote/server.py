@@ -1,0 +1,186 @@
+"""The call server: static call screen + one authenticated WebSocket at a time."""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import logging
+from pathlib import Path
+
+import numpy as np
+from aiohttp import WSMsgType, web
+from PySide6.QtCore import Qt
+
+from . import get_token
+from ..audio.router import FRAME
+
+log = logging.getLogger(__name__)
+WEB_DIR = Path(__file__).with_name("web")
+CHUNK = 24000 // 2          # send speech in 0.5 s pieces so the phone can start playing sooner
+
+
+class Client:
+    """One connected phone. send_* are safe to call from any thread."""
+
+    def __init__(self, ws: web.WebSocketResponse, loop: asyncio.AbstractEventLoop):
+        self.ws, self.loop = ws, loop
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.in_call = False
+        self._buf = b""
+
+    def _put(self, item):
+        if not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self.q.put_nowait, item)
+
+    def send_event(self, **event):
+        self._put(("text", json.dumps(event)))
+
+    def send_audio(self, pcm: bytes):                 # Player.remote interface
+        for i in range(0, len(pcm), CHUNK * 2):
+            self._put(("bytes", pcm[i:i + CHUNK * 2]))
+
+    def stop_audio(self):                             # Player.remote interface
+        self.send_event(type="stop_audio")
+
+    def frames(self, data: bytes):
+        """Split incoming PCM into the router's 1280-sample frames."""
+        self._buf += data
+        n = FRAME * 2
+        while len(self._buf) >= n:
+            chunk, self._buf = self._buf[:n], self._buf[n:]
+            yield np.frombuffer(chunk, dtype=np.int16).copy()
+
+    async def sender(self):
+        while True:
+            kind, data = await self.q.get()
+            if self.ws.closed:
+                return
+            try:
+                if kind == "bytes":
+                    await self.ws.send_bytes(data)
+                else:
+                    await self.ws.send_str(data)
+            except (ConnectionError, RuntimeError):
+                return
+
+
+class RemoteServer:
+    def __init__(self, orch, cfg, bus):
+        self.orch, self.cfg, self.bus = orch, cfg, bus
+        self.port = int(cfg.remote.get("port", 8765))
+        self.token = get_token()
+        self.client: Client | None = None
+        self._runner: web.AppRunner | None = None
+        self._connect_bus()
+
+    # ---- bus -> phone ------------------------------------------------------
+    def _connect_bus(self):
+        direct = Qt.ConnectionType.DirectConnection     # forward from whichever thread emits
+        b = self.bus
+        b.state_changed.connect(lambda v: self._event(type="state", value=v), direct)
+        b.transcript.connect(lambda t: self._event(type="transcript", text=t), direct)
+        b.response.connect(lambda t: self._event(type="response", text=t), direct)
+        b.status.connect(lambda t: self._event(type="status", text=t), direct)
+        b.confirm_request.connect(lambda t: self._event(type="confirm_request", text=t), direct)
+        b.confirm_done.connect(lambda: self._event(type="confirm_done"), direct)
+        b.notify.connect(lambda title, msg: self._event(type="notify", title=title, text=msg), direct)
+
+    def _event(self, **event):
+        c = self.client
+        if c is not None:
+            c.send_event(**event)
+
+    # ---- lifecycle ---------------------------------------------------------
+    async def start(self):
+        app = web.Application()
+        app.router.add_get("/", self._index)
+        app.router.add_get("/ws", self._ws)
+        app.router.add_static("/static/", WEB_DIR, show_index=False)
+        app.router.add_get("/manifest.webmanifest", self._manifest)
+        self._runner = web.AppRunner(app, access_log=None)
+        await self._runner.setup()
+        await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
+        log.info("Phone call server on http://127.0.0.1:%d (publish with: tailscale serve --bg %d)", self.port, self.port)
+
+    async def stop(self):
+        await self.kick()
+        if self._runner:
+            await self._runner.cleanup()
+
+    async def kick(self):
+        c, self.client = self.client, None
+        if c is not None:
+            await c.ws.close()
+
+    async def set_token(self, token: str):
+        """Switch to a new pairing token (see new_token) and drop the connected phone."""
+        self.token = token
+        await self.kick()
+
+    # ---- http --------------------------------------------------------------
+    @staticmethod
+    def _no_cache(resp: web.StreamResponse) -> web.StreamResponse:
+        resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
+
+    async def _index(self, request):
+        return self._no_cache(web.FileResponse(WEB_DIR / "index.html"))
+
+    async def _manifest(self, request):
+        return self._no_cache(web.FileResponse(WEB_DIR / "manifest.webmanifest",
+                                               headers={"Content-Type": "application/manifest+json"}))
+
+    async def _ws(self, request: web.Request):
+        token = request.query.get("token", "")
+        if not hmac.compare_digest(token.encode(), self.token.encode()):
+            log.warning("phone connection with a wrong token refused")
+            raise web.HTTPForbidden(text="bad token")
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1 << 20)
+        await ws.prepare(request)
+        await self.kick()                                # one phone at a time
+        client = self.client = Client(ws, asyncio.get_running_loop())
+        sender = asyncio.create_task(client.sender())
+        log.info("phone connected")
+        client.send_event(type="hello", name=self.cfg.assistant_name, state=self.orch.state.value)
+        try:
+            async for msg in ws:
+                if msg.type == WSMsgType.BINARY:
+                    if client.in_call:
+                        for frame in client.frames(msg.data):
+                            self.orch.router.push_external(frame)
+                elif msg.type == WSMsgType.TEXT:
+                    try:
+                        self._handle(client, json.loads(msg.data))
+                    except Exception:
+                        log.exception("bad message from phone")
+        finally:
+            if client.in_call:
+                client.in_call = False
+                self.orch.remote_end(client)
+            if self.client is client:
+                self.client = None
+            sender.cancel()
+            log.info("phone disconnected")
+        return ws
+
+    def _handle(self, client: Client, m: dict):
+        t = m.get("type")
+        o = self.orch
+        if t == "call_start" and not client.in_call:
+            client.in_call = True
+            o.remote_begin(client)
+        elif t == "call_end" and client.in_call:
+            client.in_call = False
+            o.remote_end(client)
+        elif t == "talk":
+            o._on_trigger("hotkey", None, False)
+        elif t == "stop":
+            if o.state.value in ("thinking", "speaking", "confirm"):
+                o._on_trigger("hotkey", None, False)
+        elif t == "text" and str(m.get("text", "")).strip():
+            o._on_trigger("remote", str(m["text"]).strip()[:4000], bool(m.get("with_screen", False)))
+        elif t == "confirm":
+            o._resolve_confirm(bool(m.get("ok")))
+        elif t == "ping":
+            client.send_event(type="pong")

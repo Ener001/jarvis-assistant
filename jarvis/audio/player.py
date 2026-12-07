@@ -1,4 +1,8 @@
-"""Gapless, interruptible PCM playback (24 kHz mono int16) with a level meter for the orb."""
+"""Gapless, interruptible PCM playback (24 kHz mono int16) with a level meter for the orb.
+
+During a phone call `remote` is set: audio is handed to it (sent to the phone) instead of
+the speakers, and `busy` follows the audio's duration on the phone's clock.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -20,11 +24,21 @@ class Player:
         self._lock = threading.Lock()
         self._on_level = on_level
         self._last_emit = 0.0
+        self.remote = None              # object with .send_audio(bytes) and .stop_audio()
+        self._remote_end = 0.0          # monotonic time the phone finishes playing
         self._stream = sd.OutputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=960,
                                        device=device, callback=self._callback)
         self._stream.start()
 
     def enqueue(self, pcm: np.ndarray):
+        remote = self.remote
+        if remote is not None and pcm.size:
+            pcm = pcm.astype(np.int16, copy=False)
+            with self._lock:
+                start = max(time.monotonic(), self._remote_end)
+                self._remote_end = start + len(pcm) / RATE
+            remote.send_audio(pcm.tobytes())
+            return
         if pcm.size:
             with self._lock:
                 self._chunks.append(pcm.astype(np.int16, copy=False))
@@ -33,16 +47,21 @@ class Player:
         with self._lock:
             self._chunks.clear()
             self._pos = 0
+            was_remote = self._remote_end > time.monotonic()
+            self._remote_end = 0.0
+        if was_remote and self.remote is not None:
+            self.remote.stop_audio()
 
     @property
     def busy(self) -> bool:
         with self._lock:
-            return bool(self._chunks)
+            return bool(self._chunks) or self._remote_end > time.monotonic()
 
     async def wait_done(self):
         while self.busy:
             await asyncio.sleep(0.05)
-        await asyncio.sleep(0.12)  # let the device buffer drain
+        # let the device buffer drain (longer for a phone: network + its audio buffer)
+        await asyncio.sleep(0.4 if self.remote is not None else 0.12)
 
     def close(self):
         self._stream.stop()
