@@ -22,12 +22,16 @@ from . import screen
 from .audio.player import Player, earcon
 from .audio.router import AudioRouter
 from .config import LOG_DIR
+
+HISTORY_PATH = LOG_DIR / "history.md"
 from .events import Bus, State
 from .i18n import LanguagePack, normalize
 from .llm import AgentCallbacks, AuthError, RefusedError, make_agent
 from .safety import AuditLog
 from .speech import make_stt, make_tts, make_wake_detector
 from .speech.speaker import SentenceSplitter, Speaker
+from .speech.voice_wake import VoiceWake
+from .speech.voiceprint import PROFILE_PATH, VoicePrint
 from .tools import ToolContext, load_builtin_tools
 from .tools.shell import run_powershell_command
 
@@ -40,8 +44,10 @@ class Orchestrator:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.state = State.LOADING
         self.wake_enabled = bool(cfg.wake_word.enabled)
+        self.wake_enabled_cfg = self.wake_enabled
         self._task: asyncio.Task | None = None
         self._confirm_future: asyncio.Future | None = None
+        self._ack_pcm = None   # pre-generated "Online." reply played on every wake
         self._thread: threading.Thread | None = None
 
     # ------------------------------------------------------------ thread-safe API (UI thread)
@@ -99,16 +105,46 @@ class Orchestrator:
                 log.exception("wake word unavailable")
                 self.bus.notify.emit("Wake word", f"Wake word disabled ({e}). Use the hotkey.")
 
+        async def load_ack():
+            text = (cfg.audio.get("wake_ack") or "").strip()
+            if text:
+                try:
+                    self._ack_pcm = await self.speaker.tts.synthesize(text)
+                except Exception:
+                    log.warning("couldn't pre-generate the wake reply; using the chime", exc_info=True)
+
+        self._ack_pcm = None
         try:
-            await asyncio.gather(asyncio.to_thread(self.stt.load), load_wake())
+            await asyncio.gather(asyncio.to_thread(self.stt.load), load_wake(), load_ack())
         except Exception as e:
             log.exception("STT failed to load")
             self.bus.notify.emit("Speech recognition", f"Whisper failed to load: {e}")
+        await self._load_voice_profile()
         self.set_state(State.IDLE)
         self.speaker.say(self.lang.t("ready"))
         await self._stop.wait()
         self.router.stop()
         self.player.close()
+
+    async def _load_voice_profile(self):
+        vcfg = self.cfg.get("voice_profile") or {}
+        if not vcfg.get("enabled", True) or not PROFILE_PATH.exists():
+            log.info("No voice profile (run: python -m jarvis.enroll); listening to every voice")
+            return
+        try:
+            vp = await asyncio.to_thread(VoicePrint.load, PROFILE_PATH, vcfg.get("threshold"))
+            self.router.voiceprint = vp
+            if vcfg.get("voice_wake", True) and self.wake_enabled_cfg:
+                model = vcfg.get("wake_model", "auto")
+                if model == "auto":
+                    model = "base.en" if self.lang.stt_language == "en" else "base"
+                vw = VoiceWake(vp, model, self.lang.stt_language, [self.cfg.assistant_name],
+                               on_wake=lambda rest: self.trigger("wake", rest))
+                await asyncio.to_thread(vw.load)
+                self.router.on_burst = vw.submit
+        except Exception as e:
+            log.exception("voice profile failed to load")
+            self.bus.notify.emit("Voice profile", f"Couldn't load your voice profile: {e}")
 
     # ------------------------------------------------------------ state
     def set_state(self, state: State):
@@ -164,6 +200,8 @@ class Orchestrator:
     async def _interaction(self, prompt: str | None, with_screen: bool, follow_up: bool = False):
         try:
             text = prompt
+            if text is not None and not follow_up and self._ack_pcm is not None:
+                self.player.enqueue(self._ack_pcm)   # acknowledge, then get straight to work
             if text is None:
                 audio = await self._listen(self.cfg.audio.follow_up_s if follow_up else self.cfg.audio.no_speech_timeout_s,
                                            chime=not follow_up)
@@ -177,8 +215,11 @@ class Orchestrator:
             self.bus.response.emit("")
             self.bus.status.emit("")
             self.set_state(State.THINKING)
-            if not await self._run_custom_command(text):
-                await self._ask_llm(text, with_screen or self.lang.mentions_screen(text))
+            if await self._run_custom_command(text):
+                self._write_history(text, "(voice command from config.yaml)")
+            else:
+                answer = await self._ask_llm(text, with_screen or self.lang.mentions_screen(text))
+                self._write_history(text, answer)
             if self.cfg.audio.follow_up_s and self.cfg.audio.follow_up_s > 0:
                 await self._interaction(None, False, follow_up=True)
         except asyncio.CancelledError:
@@ -203,7 +244,10 @@ class Orchestrator:
         """Record one utterance. Returns int16 audio, or None if nobody spoke."""
         if show_state:
             self.set_state(State.LISTENING)
-        if chime and self.cfg.audio.earcons:
+        if chime and self._ack_pcm is not None:
+            self.player.enqueue(self._ack_pcm)   # "Online."
+            await self.player.wait_done()        # don't record our own voice
+        elif chime and self.cfg.audio.earcons:
             self.player.enqueue(earcon("start"))
             await self.player.wait_done()        # don't record our own chime
         fut = self.loop.create_future()
@@ -251,6 +295,16 @@ class Orchestrator:
         for sentence in splitter.flush():
             self.speaker.say(sentence)
         await self.speaker.wait_done()
+        return "".join(shown)
+
+    def _write_history(self, you: str, answer: str):
+        """Append the exchange to logs/history.md (tray menu -> Open history)."""
+        try:
+            with HISTORY_PATH.open("a", encoding="utf-8") as f:
+                f.write(f"### {datetime.now():%Y-%m-%d %H:%M}\n\n**You:** {you}\n\n"
+                        f"**{self.cfg.assistant_name}:** {answer.strip() or '(no text)'}\n\n---\n\n")
+        except OSError:
+            log.warning("couldn't write history", exc_info=True)
 
     # ------------------------------------------------------------ confirmation
     async def _confirm(self, description: str) -> bool:

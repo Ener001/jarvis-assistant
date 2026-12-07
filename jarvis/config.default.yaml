@@ -34,6 +34,14 @@ wake_word:
   threshold: 0.5
   interrupt_while_speaking: false # true = "Hey Jarvis" cuts Jarvis off mid-sentence (may self-trigger on speakers)
 
+voice_profile:
+  # Teach Jarvis your voice:  python -m jarvis.enroll   (or tray menu -> "Train my voice")
+  # With a profile, other people's speech neither wakes Jarvis nor ends up in your request.
+  enabled: true
+  threshold: auto                 # speaker similarity needed (0-1); lower = more lenient
+  voice_wake: true                # wake when *your* voice says the name, using Whisper (handles accents)
+  wake_model: auto                # Whisper model for that check (auto = base.en / base)
+
 audio:
   input_device: null              # null = system default; or device name/index (see: python -m sounddevice)
   output_device: null
@@ -41,7 +49,8 @@ audio:
   max_utterance_s: 25
   no_speech_timeout_s: 6
   follow_up_s: 4                  # listen this long for a follow-up after Jarvis answers (0 = off)
-  earcons: true
+  earcons: true                   # chime when listening starts (used if wake_ack is empty)
+  wake_ack: "Online."             # said every time you wake Jarvis (wake word or hotkey); "" = chime instead
 
 hotkeys:
   - keys: alt+space               # wake / stop / finish speaking early

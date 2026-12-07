@@ -106,8 +106,25 @@ def main():
     wake = QAction("Wake word", menu, checkable=True, checked=bool(cfg.wake_word.enabled))
     wake.toggled.connect(orch.set_wake_enabled)
     menu.addAction(wake)
+
+    def train_voice():
+        # run the enrollment in its own console window (pythonw has none)
+        import subprocess
+        from pathlib import Path
+        exe = Path(sys.executable)
+        console_python = exe.with_name("python.exe") if exe.name.lower() == "pythonw.exe" else exe
+        subprocess.Popen([str(console_python), "-m", "jarvis.enroll"], cwd=str(ROOT_DIR),
+                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+    menu.addAction(QAction("Train my voice…", menu, triggered=train_voice))
     menu.addSeparator()
     menu.addAction(QAction("Open config.yaml", menu, triggered=lambda: os.startfile(USER_PATH)))
+
+    def open_history():
+        path = LOG_DIR / "history.md"
+        if not path.exists():
+            path.write_text("# Conversation history\n\n", encoding="utf-8")
+        os.startfile(path)
+    menu.addAction(QAction("Open history", menu, triggered=open_history))
     menu.addAction(QAction("Open logs", menu, triggered=lambda: os.startfile(LOG_DIR)))
     menu.addSeparator()
     menu.addAction(QAction("Quit", menu, triggered=app.quit))

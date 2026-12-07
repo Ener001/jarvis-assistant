@@ -63,6 +63,33 @@ Things to try: "Open Spotify", "Find the PDF I downloaded yesterday", "Which app
 "Minimize everything except VS Code", "Turn the volume down a bit", "What's this error?", "Type a polite reply
 saying I'll be late".
 
+## Your voice only (voice profile)
+
+The stock "hey_jarvis" model is trained on synthetic American English and can miss accented
+speech, and in a busy room everyone's voice counts as "speech". A voice profile fixes both:
+
+```powershell
+.\.venv\Scripts\python -m jarvis.enroll
+```
+
+You can also use the tray menu → **Train my voice…**. It takes about a minute: you say "Hey Jarvis" five
+times and read five sentences (English or Turkish). Restart Jarvis afterwards. With a profile:
+
+- **Waking:** when *your* voice says a short phrase, a small Whisper model (`base.en`) checks it for the
+  name. This handles accents, and other people saying "Hey Jarvis" are ignored. You can say it in one
+  breath: "Hey Jarvis, open Spotify". openWakeWord still works as a fast path, but only for your voice.
+- **Listening:** other voices count as silence, so recording stops when *you* stop. Their words are cut
+  out before transcription.
+- The profile is saved to `data/voice_profile.npz` and the clips to `data/enroll/`. Neither is committed.
+  The speaker model (WeSpeaker ResNet34, 25 MB, via `sherpa-onnx`) downloads to `models/` on first use.
+- If Jarvis ignores you, lower `voice_profile.threshold` (for example `0.35`). If it reacts to friends,
+  raise it.
+- Limit: when someone talks *at the same time* as you, overlapping speech can't be fully separated. A
+  headset mic helps most.
+
+Every time you wake Jarvis, by voice or hotkey, it says "Online." (`audio.wake_ack`; set it to `""` for a
+chime instead). Every exchange is appended to `logs/history.md` (tray → **Open history**).
+
 ## Screen understanding
 
 - The screenshot is taken of the window that was active when you spoke. Jarvis's window never takes focus,
