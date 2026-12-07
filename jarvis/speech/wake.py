@@ -1,0 +1,40 @@
+"""openWakeWord detector. Ships a pre-trained "hey_jarvis" model; custom phrases can be
+trained with openWakeWord's training notebook and referenced by .onnx path in config."""
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+
+class OpenWakeWordDetector:
+    def __init__(self, models: list[str], threshold: float = 0.5):
+        import openwakeword
+        from openwakeword.model import Model
+
+        builtin = [m for m in models if not Path(m).suffix]
+        if builtin:
+            try:
+                openwakeword.utils.download_models(model_names=builtin)
+            except TypeError:  # older signature
+                openwakeword.utils.download_models()
+        self.model = Model(wakeword_models=models, inference_framework="onnx")
+        self.threshold = threshold
+        self._cooldown_until = 0.0
+        log.info("Wake word models loaded: %s", list(self.model.models.keys()))
+
+    def process(self, frame: np.ndarray) -> bool:
+        scores = self.model.predict(frame)
+        if time.monotonic() < self._cooldown_until:
+            return False
+        if max(scores.values(), default=0.0) >= self.threshold:
+            self._cooldown_until = time.monotonic() + 1.5
+            return True
+        return False
+
+    def reset(self):
+        self.model.reset()

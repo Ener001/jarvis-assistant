@@ -1,0 +1,143 @@
+# Jarvis — a voice-first desktop AI assistant for Windows 11
+
+A standalone desktop app (PySide6): a glowing orb floats above your taskbar. Say **"Hey Jarvis"** or press
+**Alt+Space**, talk, and Jarvis answers out loud. It can see your screen, point at things on it, and run
+things on your PC, with your approval for anything risky.
+
+```
+┌──────────────────── UI thread (Qt) ─────────────────────┐      ┌──────────── engine thread (asyncio) ────────────┐
+│ Orb window · answer panel · approval card · tray        │◀────│ Orchestrator state machine                       │
+│ Annotation overlay (click-through, per monitor)         │ Bus  │   IDLE → LISTENING → THINKING → SPEAKING → IDLE  │
+│ Global hotkeys (Win32 RegisterHotKey thread)            │ sig- │   └─ CONFIRM (voice "yes"/"no" or buttons)       │
+└──────────────┬──────────────────────────────────────────┘ nals │ Speaker: sentences → TTS → gapless player        │
+               │ orch.trigger() / answer_confirm()  (thread-safe) │ Agent (Claude): streaming + tools + vision        │
+               └─────────────────────────────────────────────────▶│ ToolRegistry → safety policy → audit log         │
+                                                                  └───────────────▲──────────────────────────────────┘
+                                          audio-router thread: mic 16 kHz → wake word | utterance recorder
+```
+
+| Layer | Default | Swap via |
+|---|---|---|
+| Wake word | openWakeWord, built-in `hey_jarvis` model (local) | `wake_word.models` (your own `.onnx`) |
+| Speech-to-text | faster-whisper `small.en` (local, CUDA if available) | `stt.model` / `jarvis/speech/stt.py` |
+| LLM | Claude Opus 5.5 (`claude-opus-5-5`), streaming, effort `low` | `llm.model`, `llm.effort` |
+| Text-to-speech | Edge neural voice `en-GB-RyanNeural` (free, online) | `tts.engine: elevenlabs` |
+| Language | English pack | `language: tr` (Turkish pack included) |
+
+## Setup
+
+Requires Python 3.11+ (tested with 3.12) on Windows 10 2004+ / 11.
+
+```powershell
+python -m venv .venv
+```
+```powershell
+.\.venv\Scripts\pip install -r requirements.txt
+```
+```powershell
+ant auth login   # or: copy .env.example .env  and set ANTHROPIC_API_KEY
+```
+```powershell
+.\.venv\Scripts\python -m jarvis
+```
+
+On first start Jarvis copies `jarvis/config.default.yaml` to `config.yaml` (edit that file) and downloads the
+wake-word and Whisper models (about 500 MB for `small.en`). After that, use `Jarvis.pyw` to start it with no
+console window. To start it with Windows, put a shortcut to `Jarvis.pyw` in `shell:startup`.
+
+Note: some Python installs fail to create a venv in very long folder paths (`ensurepip` errors). If that
+happens, create the venv in a short path such as `C:\jarvis\.venv`.
+
+## Using it
+
+- **"Hey Jarvis" … pause … your request.** Or press **Alt+Space**, or click the orb. A chime means it's listening.
+- Press the hotkey again while you talk to finish early. Press it while Jarvis is speaking or thinking to stop it.
+- After it answers, you have about 4 seconds to follow up without the wake word (`audio.follow_up_s`).
+- **Ctrl+Alt+S**: "What's on my screen? Explain it and solve it." Jarvis screenshots the window you were
+  using, explains it out loud, puts the full worked solution in the panel, and draws labelled boxes on the
+  real screen.
+- **Ctrl+Alt+H** shows or hides the orb. Drag to move it, double-click to snap it back. Right-click or use
+  the tray icon for the menu (wake word on/off, new conversation, config, logs).
+
+Things to try: "Open Spotify", "Find the PDF I downloaded yesterday", "Which app is using the most memory?",
+"Minimize everything except VS Code", "Turn the volume down a bit", "What's this error?", "Type a polite reply
+saying I'll be late".
+
+## Screen understanding
+
+- The screenshot is taken of the window that was active when you spoke. Jarvis's window never takes focus,
+  and it's excluded from captures, so it never hides what you're looking at.
+- If what you say mentions the screen ("this error", "on my screen", …, the list is `screen_keywords` in the
+  language pack), the screenshot goes with your first message, which saves a round trip. Otherwise Claude
+  calls `capture_screen` when it needs one.
+- `highlight_on_screen` maps screenshot pixels back to physical screen pixels and then to Qt coordinates for
+  each monitor, so it works with mixed-DPI multi-monitor setups.
+
+## Tools and safety
+
+| Tool | Approval |
+|---|---|
+| `capture_screen`, `highlight_on_screen`, `list_windows`, `search_files`, `get_system_info`, `get_clipboard`, `open_application`, `open_url`, `media_control`, `manage_window` (focus/min/max) | runs immediately |
+| `run_powershell` | read-only commands run immediately; anything else asks first; destructive patterns are **always blocked** |
+| `type_text`, `press_keys`, `click` | asks first (`safety.confirm_input_automation`) |
+| `manage_window: close`, `open_path` on executables/scripts | asks first |
+
+- Approve or deny by voice ("yes" / "no") or with the buttons. If you don't answer within 60 seconds, the
+  answer is no.
+- `safety.shell_mode`: `confirm_all`, `confirm_writes` (default) or `auto`. Blocked commands never run in any
+  mode: disk formatting and wiping, boot configuration, turning off Defender or the firewall,
+  download-and-execute, encoded commands, new admin users, and similar.
+- The system prompt tells Claude that text in screenshots, web pages and command output is data, not
+  instructions. The approval step is the real safeguard against prompt injection, so keep it on.
+- Every tool call, and every approval or denial, is appended to `logs/actions.jsonl`.
+
+To add a tool, drop a function into any module under `jarvis/tools/`:
+
+```python
+@registry.tool("say_time", "Tell the current time.", {}, risk="safe")
+def say_time(ctx) -> str:
+    return datetime.now().strftime("%H:%M")
+```
+
+## Custom voice commands and hotkeys
+
+`commands` in `config.yaml` run locally, with no LLM round trip. They're matched fuzzily against what you
+said:
+
+```yaml
+commands:
+  - phrases: ["start my work setup", "work mode"]
+    say: "Setting up your workspace."
+    action: {type: powershell, command: "start code; start chrome https://mail.google.com"}
+```
+
+Action types: `open_app`, `open_url`, `powershell` (trusted, because you wrote it), `keys`, and `prompt`
+(sends a fixed prompt to Claude, optionally with the screen). `hotkeys` accept `toggle`, `prompt` and
+`show_window`.
+
+## Adding a language
+
+Copy `jarvis/i18n/en.yaml` to `jarvis/i18n/<code>.yaml` and translate it. The file holds the Whisper language
+and model, the TTS voice, the UI and spoken strings, yes/no words, screen keywords and the reply-language
+instruction. Then set `language: <code>`. Turkish (`tr`) is already included: it uses the multilingual Whisper
+`small` model and the `tr-TR-AhmetNeural` voice. The wake phrase stays "Hey Jarvis" unless you train your own
+openWakeWord model.
+
+## Extending the engines
+
+- **STT / TTS / wake word**: implement the small protocols in `jarvis/speech/__init__.py` and add a branch to
+  the factory. For example, Deepgram streaming STT, Piper for offline TTS, or Porcupine for wake words.
+- **LLM**: `jarvis/llm/__init__.py` defines the `Agent` interface. Claude is implemented in
+  `jarvis/llm/claude.py`. An OpenAI provider would be a new class plus one line in `make_agent`.
+
+## Notes and limits
+
+- With effort `low`, voice answers are fast. For hard screen problems, raise `llm.effort` to `medium`, or use
+  `claude-sonnet-5-5` for lower cost and latency.
+- `server_fallbacks: true` lets the API retry on a fallback model if a safety classifier declines a request.
+- Conversation history is append-only. It starts fresh after 5 idle minutes or from the tray ("New
+  conversation"), which keeps screenshots from piling up in context.
+- End-of-speech detection uses an energy threshold that adapts to background noise. In very loud rooms,
+  raise `audio.silence_ms` or use the hotkey to finish speaking.
+- Alt+Space is also the shortcut for PowerToys Run and window menus. If Jarvis can't register it, a tray
+  message tells you; pick another key in `config.yaml`.

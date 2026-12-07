@@ -1,0 +1,85 @@
+# Jarvis configuration.
+# On first run this file is copied to ./config.yaml — edit that copy, not this one.
+# Values in config.yaml are deep-merged over these defaults (lists are replaced whole).
+
+assistant_name: Jarvis
+language: en            # language pack in jarvis/i18n/<code>.yaml (en, tr, ...)
+
+llm:
+  provider: anthropic
+  model: claude-opus-5-5          # e.g. claude-sonnet-5-5 for lower latency/cost
+  effort: low                     # low | medium | high | xhigh | max  (low = snappy voice replies)
+  max_tokens: 16000
+  server_fallbacks: true          # retry on a fallback model if the request is declined by a safety classifier
+  conversation_reset_after_s: 300 # start a fresh conversation after this much idle time
+
+stt:
+  engine: faster_whisper
+  model: auto                     # auto = language pack default (small.en for English). tiny/base/small/medium/large-v3
+  device: auto                    # auto | cpu | cuda
+  compute_type: auto              # auto | int8 | float16 | int8_float16
+
+tts:
+  engine: edge                    # edge (free, online) | elevenlabs (API key in .env)
+  voice: auto                     # auto = language pack default (en-GB-RyanNeural)
+  rate: "+6%"
+  elevenlabs:
+    voice_id: JBFqnCBsd6RMkjVDRZzb
+    model_id: eleven_flash_v2_5
+
+wake_word:
+  enabled: true
+  engine: openwakeword
+  models: [hey_jarvis]            # built-in name or path to your own .onnx model
+  threshold: 0.5
+  interrupt_while_speaking: false # true = "Hey Jarvis" cuts Jarvis off mid-sentence (may self-trigger on speakers)
+
+audio:
+  input_device: null              # null = system default; or device name/index (see: python -m sounddevice)
+  output_device: null
+  silence_ms: 850                 # end of utterance after this much silence
+  max_utterance_s: 25
+  no_speech_timeout_s: 6
+  follow_up_s: 4                  # listen this long for a follow-up after Jarvis answers (0 = off)
+  earcons: true
+
+hotkeys:
+  - keys: alt+space               # wake / stop / finish speaking early
+    action: toggle
+  - keys: ctrl+alt+s
+    action: prompt
+    with_screen: true
+    prompt: "What's on my screen? Explain it and solve it step by step."
+  - keys: ctrl+alt+h
+    action: show_window
+
+screen:
+  max_long_edge: 1568             # screenshot is downscaled to this before upload
+  jpeg_quality: 88
+  annotation_seconds: 45
+
+ui:
+  position: bottom-center         # bottom-center | center | top-right
+  hide_when_idle_s: 10            # 0 = never auto-hide
+  orb_size: 200
+
+safety:
+  shell_mode: confirm_writes      # confirm_all | confirm_writes | auto  (blocked commands never run)
+  confirm_input_automation: true  # ask before typing/clicking/pressing keys on your behalf
+  shell_timeout_s: 60
+  extra_blocked_patterns: []      # regexes, matched case-insensitively against PowerShell commands
+  audit_log: true
+
+# Voice commands handled locally (no LLM round-trip). Matched fuzzily against what you say.
+# action.type: open_app | open_url | powershell | keys | prompt
+commands:
+  - phrases: ["lock my computer", "lock the screen", "lock the computer"]
+    say: "Locking up."
+    action: {type: powershell, command: "rundll32.exe user32.dll,LockWorkStation"}
+  - phrases: ["open notepad"]
+    say: "Notepad, coming up."
+    action: {type: open_app, target: notepad}
+  - phrases: ["pause the music", "play the music", "pause music", "resume music"]
+    action: {type: keys, keys: [playpause]}
+  - phrases: ["what's on my screen", "explain my screen", "solve this"]
+    action: {type: prompt, with_screen: true, prompt: "Look at my screen. Explain what's there and solve it step by step."}

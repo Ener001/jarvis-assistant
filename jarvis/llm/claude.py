@@ -1,0 +1,132 @@
+"""Claude agent loop: streaming text, client-side tools, vision, append-only history."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+
+import anthropic
+
+from . import SYSTEM_PROMPT, AgentCallbacks, AuthError, RefusedError
+
+log = logging.getLogger(__name__)
+
+MAX_TOOL_ROUNDS = 15
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
+class ClaudeAgent:
+    def __init__(self, cfg, lang, registry):
+        self.cfg, self.lang, self.registry = cfg, lang, registry
+        self.client = anthropic.AsyncAnthropic()
+        self.system = [{
+            "type": "text",
+            "text": SYSTEM_PROMPT.format(name=cfg.assistant_name, reply_instruction=lang.reply_instruction),
+            "cache_control": {"type": "ephemeral"},
+        }]
+        self.tools = registry.specs()
+        self.messages: list[dict] = []
+        self.last_activity = 0.0
+
+    def reset(self):
+        self.messages = []
+
+    def _maybe_expire(self):
+        # History is append-only (thinking blocks must be replayed unchanged), so instead of
+        # trimming old turns we start a fresh conversation after a period of inactivity.
+        if self.messages and time.monotonic() - self.last_activity > self.cfg.llm.conversation_reset_after_s:
+            log.info("Conversation idle for a while; starting fresh")
+            self.reset()
+
+    def _request_kwargs(self) -> dict:
+        kw = dict(
+            model=self.cfg.llm.model,
+            max_tokens=int(self.cfg.llm.max_tokens),
+            system=self.system,
+            tools=self.tools,
+            messages=self.messages,
+            output_config={"effort": self.cfg.llm.effort},
+        )
+        if self.cfg.llm.server_fallbacks:
+            kw["betas"] = [FALLBACK_BETA]
+            kw["fallbacks"] = "default"   # server picks a fallback model if a classifier declines
+        return kw
+
+    async def run_turn(self, user_content: list, ctx, cb: AgentCallbacks) -> str:
+        self._maybe_expire()
+        self.messages.append({"role": "user", "content": user_content})
+        self.last_activity = time.monotonic()
+        final_text: list[str] = []
+        try:
+            for _ in range(MAX_TOOL_ROUNDS):
+                response = await self._stream_once(cb)
+                self.messages.append({"role": "assistant", "content": response.content})
+                final_text += [b.text for b in response.content if b.type == "text"]
+
+                if response.stop_reason == "refusal":
+                    raise RefusedError(getattr(response, "stop_details", None))
+                tool_uses = [b for b in response.content if b.type == "tool_use"]
+                if response.stop_reason == "max_tokens" and tool_uses:
+                    # a truncated tool input parses as a partial object - never run it
+                    self.messages.append({"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": b.id, "is_error": True,
+                         "content": "Output was cut off at max_tokens; tool not run."} for b in tool_uses]})
+                    continue
+                if not tool_uses:
+                    return "".join(final_text)
+
+                results = []
+                for block in tool_uses:   # sequential: confirmations must not overlap
+                    args = block.input if isinstance(block.input, dict) else {}
+                    cb.on_tool_start(block.name, args)
+                    content, is_error = await self.registry.execute(block.name, block.input, ctx)
+                    cb.on_tool_end(block.name, is_error)
+                    if not isinstance(content, (str, list)):
+                        content = json.dumps(content, default=str)
+                    results.append({"type": "tool_result", "tool_use_id": block.id,
+                                    "content": content, "is_error": is_error})
+                self.messages.append({"role": "user", "content": results})
+            return "".join(final_text) + " (I stopped after too many steps.)"
+        except asyncio.CancelledError:
+            self._repair_after_interrupt()
+            raise
+        except (anthropic.AuthenticationError, AuthError) as e:
+            self.reset()   # nothing was answered; don't leave a dangling user turn
+            raise e if isinstance(e, AuthError) else AuthError(str(e)) from e
+        except anthropic.APIError:
+            self._repair_after_interrupt()   # keep roles alternating for the next turn
+            raise
+        except RefusedError:
+            self.reset()   # don't carry a declined exchange into the next request
+            raise
+        finally:
+            self.last_activity = time.monotonic()
+
+    async def _stream_once(self, cb: AgentCallbacks):
+        try:
+            async with self.client.beta.messages.stream(**self._request_kwargs()) as stream:
+                async for event in stream:
+                    if event.type == "text":
+                        cb.on_text(event.text)
+                return await stream.get_final_message()
+        except TypeError as e:
+            # No credentials at all surfaces as a TypeError from the client
+            if "auth" in str(e).lower() or "api_key" in str(e).lower():
+                raise AuthError(str(e)) from e
+            raise
+
+    def _repair_after_interrupt(self):
+        """Keep the transcript valid (every tool_use answered, roles alternating) without editing history."""
+        if not self.messages:
+            return
+        last = self.messages[-1]
+        if last["role"] == "assistant":
+            pending = [b for b in last["content"] if getattr(b, "type", None) == "tool_use"]
+            if pending:
+                self.messages.append({"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": b.id, "is_error": True,
+                     "content": "Interrupted by the user before this ran."} for b in pending]})
+                self.messages.append({"role": "assistant", "content": [{"type": "text", "text": "(Stopped.)"}]})
+        else:
+            self.messages.append({"role": "assistant", "content": [{"type": "text", "text": "(Interrupted.)"}]})

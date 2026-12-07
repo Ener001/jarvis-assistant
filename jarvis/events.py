@@ -1,0 +1,36 @@
+"""Assistant states and the Qt signal bus between the engine thread and the UI thread.
+
+The engine (asyncio, background thread) only ever *emits* these signals; Qt queues them
+onto the GUI thread automatically. The UI talks back through Orchestrator's thread-safe
+methods (trigger, answer_confirm, ...).
+"""
+from __future__ import annotations
+
+from enum import Enum
+
+from PySide6.QtCore import QObject, Signal
+
+
+class State(str, Enum):
+    LOADING = "loading"
+    IDLE = "idle"
+    LISTENING = "listening"
+    THINKING = "thinking"
+    SPEAKING = "speaking"
+    CONFIRM = "confirm"
+    ERROR = "error"
+
+
+class Bus(QObject):
+    state_changed = Signal(str)          # State value
+    mic_level = Signal(float)            # 0..1
+    speak_level = Signal(float)          # 0..1
+    transcript = Signal(str)             # what the user said
+    response = Signal(str)               # full markdown of the current answer (replace, not append)
+    status = Signal(str)                 # small status line ("Using run_powershell…")
+    confirm_request = Signal(str)        # description of the action awaiting approval
+    confirm_done = Signal()
+    annotations = Signal(object)         # list[dict] regions already mapped to screen coords
+    clear_annotations = Signal()
+    show_window = Signal()
+    notify = Signal(str, str)            # title, message (tray balloon)

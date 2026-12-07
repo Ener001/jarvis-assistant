@@ -1,0 +1,31 @@
+code: tr
+name: Türkçe
+stt_language: tr
+whisper_model: small        # multilingual model (".en" models are English-only)
+edge_voice: tr-TR-AhmetNeural
+reply_instruction: "Always reply in Turkish (Türkçe), even if tool output is in English."
+
+strings:
+  idle: "\"Hey Jarvis\" deyin ya da {hotkey} tuşlarına basın"
+  listening: "Dinliyorum…"
+  thinking: "Düşünüyorum…"
+  speaking: "Konuşuyor"
+  confirm: "Onayınız bekleniyor"
+  loading: "Hazırlanıyor…"
+  ready: "Hazırım."
+  using_tool: "{tool} kullanılıyor…"
+  confirm_prompt: "Bunun için onayınız gerekiyor. Evet ya da hayır deyin veya düğmeleri kullanın."
+  confirm_denied: "Anlaşıldı, yapmıyorum."
+  interrupted: "Durdum."
+  error: "Üzgünüm, bir sorun oluştu: {error}"
+  no_api_key: "Dil modeline ulaşamıyorum. .env dosyasında ANTHROPIC_API_KEY ayarlayın veya ant auth login çalıştırın."
+  on_screen: "Ayrıntılar ekranda."
+  refused: "Bu konuda yardımcı olamam."
+  allow: "İzin ver"
+  deny: "Reddet"
+
+yes_words: ["evet", "tamam", "olur", "yap", "devam", "onaylıyorum", "tabii", "peki"]
+no_words: ["hayır", "yapma", "iptal", "dur", "vazgeç", "istemiyorum"]
+
+screen_keywords: ["ekran", "ekranımda", "ekrandaki", "bu pencere", "bu sayfa", "bu hata", "bu ne", "şuna bak",
+                  "bunu çöz", "bunu açıkla", "bu kod", "bu soru", "bu problem"]
