@@ -7,7 +7,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 
 from dotenv import load_dotenv
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -94,6 +94,9 @@ def main():
             orch.trigger("hotkey", h.get("prompt", ""), bool(h.get("with_screen", False)))
         elif action == "show_window":
             window.toggle_visible()
+        elif action == "hide":
+            if window.isVisible():
+                window.fade_out()
     hk.activated.connect(on_hotkey)
 
     # --- tray
@@ -106,6 +109,17 @@ def main():
     wake = QAction("Wake word", menu, checkable=True, checked=bool(cfg.wake_word.enabled))
     wake.toggled.connect(orch.set_wake_enabled)
     menu.addAction(wake)
+    # "Show text": remembered between runs (QSettings), default from ui.show_text
+    settings = QSettings("Jarvis", "Jarvis")
+    show_text = settings.value("show_text", bool(cfg.ui.get("show_text", True)), type=bool)
+    window.set_show_text(show_text)
+    text_action = QAction("Show text", menu, checkable=True, checked=show_text)
+
+    def on_show_text(on: bool):
+        window.set_show_text(on)
+        settings.setValue("show_text", on)
+    text_action.toggled.connect(on_show_text)
+    menu.addAction(text_action)
 
     def train_voice():
         # run the enrollment in its own console window (pythonw has none)

@@ -60,7 +60,9 @@ hotkeys:
     with_screen: true
     prompt: "What's on my screen? Explain it and solve it step by step."
   - keys: ctrl+alt+h
-    action: show_window
+    action: show_window             # show / hide toggle
+  - keys: ctrl+alt+j
+    action: hide                    # hide the orb (Jarvis keeps listening for "Hey Jarvis")
 
 screen:
   max_long_edge: 1568             # screenshot is downscaled to this before upload
@@ -71,6 +73,7 @@ ui:
   position: bottom-center         # bottom-center | center | top-right
   hide_when_idle_s: 10            # 0 = never auto-hide
   orb_size: 200
+  show_text: true                 # text under the orb (status, what you said, answers); also in the right-click menu
 
 safety:
   shell_mode: confirm_writes      # confirm_all | confirm_writes | auto  (blocked commands never run)

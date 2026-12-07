@@ -44,6 +44,8 @@ class JarvisWindow(QWidget):
         self.setFixedWidth(560)
         self._drag: QPoint | None = None
         self._user_moved = False
+        self.show_text = True      # status / transcript / answer under the orb (approval card always shows)
+        self._answer_md = ""
 
         self.orb = Orb(int(cfg.ui.orb_size))
         self.orb.clicked.connect(lambda: orchestrator.trigger("click"))
@@ -112,13 +114,24 @@ class JarvisWindow(QWidget):
             if state != "loading":
                 self.reveal()
 
+    def set_show_text(self, on: bool):
+        self.show_text = bool(on)
+        self._apply_text_visibility()
+        self._reposition()
+
+    def _apply_text_visibility(self):
+        self.status.setVisible(self.show_text)
+        self.transcript.setVisible(self.show_text and bool(self.transcript.text()))
+        self.answer.setVisible(self.show_text and bool(self._answer_md.strip()))
+
     def on_transcript(self, text: str):
-        self.transcript.setText(f"“{text}”")
-        self.transcript.setVisible(bool(text))
+        self.transcript.setText(f"“{text}”" if text else "")
+        self._apply_text_visibility()
         self._reposition()
 
     def on_response(self, markdown: str):
-        self.answer.setVisible(bool(markdown.strip()))
+        self._answer_md = markdown
+        self._apply_text_visibility()
         if markdown.strip():
             self.answer.setMarkdown(markdown)
             doc_h = int(self.answer.document().size().height()) + 26

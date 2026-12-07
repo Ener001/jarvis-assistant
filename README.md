@@ -56,6 +56,9 @@ happens, create the venv in a short path such as `C:\jarvis\.venv`.
 - **Ctrl+Alt+S**: "What's on my screen? Explain it and solve it." Jarvis screenshots the window you were
   using, explains it out loud, puts the full worked solution in the panel, and draws labelled boxes on the
   real screen.
+- **Ctrl+Alt+J** hides the orb, and Jarvis keeps listening for "Hey Jarvis". To turn off the text under
+  the orb (status, what you said, answers), right-click the orb or tray icon and untick **Show text**. The
+  setting is remembered. Approval requests always show.
 - **Ctrl+Alt+H** shows or hides the orb. Drag to move it, double-click to snap it back. Right-click or use
   the tray icon for the menu (wake word on/off, new conversation, config, logs).
 
