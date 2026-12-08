@@ -67,7 +67,7 @@ class Client:
 class RemoteServer:
     def __init__(self, orch, cfg, bus):
         self.orch, self.cfg, self.bus = orch, cfg, bus
-        self.port = int(cfg.remote.get("port", 8765))
+        self.port = int(cfg.remote.get("port", 18765))
         self.token = get_token()
         self.client: Client | None = None
         self._runner: web.AppRunner | None = None

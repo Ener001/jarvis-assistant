@@ -80,7 +80,7 @@ remote:
   # The server only listens on this PC; Tailscale ("tailscale serve") makes it reachable,
   # with HTTPS, from your own devices only. Pairing uses a secret token in the link/QR code.
   enabled: true
-  port: 8765
+  port: 18765
   follow_up_s: 8                  # during a call, keep listening this long after each answer
 
 safety:

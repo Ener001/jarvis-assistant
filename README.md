@@ -98,7 +98,7 @@ chime instead). Every exchange is appended to `logs/history.md` (tray → **Open
 Talk to the Jarvis on your PC from anywhere, through your phone's browser — like a phone call.
 
 1. Install [Tailscale](https://tailscale.com/download) on the PC **and** the phone, signed in to the same account.
-2. Tray icon → **Connect phone…** → **Enable phone access** (runs `tailscale serve --bg http://127.0.0.1:8765` once;
+2. Tray icon → **Connect phone…** → **Enable phone access** (runs `tailscale serve --bg http://127.0.0.1:18765` once;
    the first time Tailscale may ask you to allow HTTPS/Serve for your tailnet in the browser).
 3. Scan the QR code with the phone, tap **Call**, allow the microphone. Optionally "Add to Home Screen".
 

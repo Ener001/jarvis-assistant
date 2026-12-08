@@ -133,7 +133,7 @@ def main():
 
     def connect_phone():
         from .ui.phone_dialog import PhoneDialog
-        dlg = PhoneDialog(orch, int((cfg.get("remote") or {}).get("port", 8765)))
+        dlg = PhoneDialog(orch, int((cfg.get("remote") or {}).get("port", 18765)))
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dlg.show()
         dlg.raise_()
