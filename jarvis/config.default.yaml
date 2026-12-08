@@ -87,6 +87,7 @@ remote:
 safety:
   shell_mode: confirm_writes      # confirm_all | confirm_writes | auto  (blocked commands never run)
   confirm_input_automation: true  # ask before typing/clicking/pressing keys on your behalf
+  never_ask: false                # true = never ask for approval, just do it (blocked commands still never run)
   shell_timeout_s: 60
   extra_blocked_patterns: []      # regexes, matched case-insensitively against PowerShell commands
   audit_log: true
