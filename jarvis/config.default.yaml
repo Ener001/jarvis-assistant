@@ -5,6 +5,21 @@
 assistant_name: Jarvis
 language: en            # language pack in jarvis/i18n/<code>.yaml (en, tr, ...)
 extra_languages: []     # also understand these, e.g. [tr]: Jarvis hears which one you spoke and answers in it
+language_mode: auto     # auto = detect, sticking to the conversation's language | ask = "Turkish or English?" at the
+                        # start of each conversation | en / tr = always that language. Say "speak Turkish" to switch.
+
+persona:
+  # How Jarvis behaves and talks:
+  #   butler       - J.A.R.V.I.S.-style English butler: polite, unflappable, dry wit ("sir" / "efendim")
+  #   friend       - your clever best friend: relaxed, funny, honest ("sen")
+  #   professional - calm executive assistant: efficient and courteous
+  #   classic      - the original Jarvis: warm, witty, no "sir"
+  #   custom       - only your own text below
+  style: classic
+  owner_name: ""                  # your name, e.g. Alex (also used when Jarvis calls someone for you)
+  address_en: ""                  # butler: how to address you in English (default "sir")
+  address_tr: ""                  # butler: in Turkish (default "efendim", or "<name> Bey")
+  prompt: ""                      # extra instructions, e.g. "Be a bit sarcastic. Call me boss."
 
 llm:
   provider: anthropic
@@ -23,6 +38,7 @@ stt:
 tts:
   engine: edge                    # edge (free, online) | elevenlabs (API key in .env)
   voice: auto                     # auto = language pack default (en-GB-RyanNeural)
+  voices: {}                      # per language, e.g. {en: en-US-AndrewMultilingualNeural, tr: tr-TR-EmelNeural}
   rate: "+6%"
   elevenlabs:
     voice_id: JBFqnCBsd6RMkjVDRZzb
@@ -75,6 +91,17 @@ ui:
   hide_when_idle_s: 10            # 0 = never auto-hide
   orb_size: 200
   show_text: true                 # text under the orb (status, what you said, answers); also in the right-click menu
+
+whatsapp:
+  # "Call mum on WhatsApp and tell her ..." — Jarvis calls from WhatsApp Desktop on this PC.
+  # One-time setup: install VB-CABLE (free, vb-audio.com/Cable) and keep Windows' sound output on your
+  # speakers. Jarvis switches WhatsApp's microphone to the cable for its calls and back. Every call needs approval.
+  enabled: true
+  audio_device: "CABLE Input"     # Jarvis speaks into this device
+  whatsapp_microphone: "CABLE Output"  # what Jarvis selects as WhatsApp's microphone during its calls
+  ring_timeout_s: 45
+  reply_max_s: 25                 # listen this long at most for their answer
+  contacts: {}                    # optional nicknames -> WhatsApp chat name or phone, e.g. {annem: "Anne", babam: "+905551112233"}
 
 remote:
   # Call Jarvis from your phone's browser (tray menu -> "Connect phone…").

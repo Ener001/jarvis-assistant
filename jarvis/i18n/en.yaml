@@ -17,6 +17,8 @@ strings:
   confirm_prompt: "I need your OK for this. Say yes or no, or use the buttons."
   confirm_denied: "Understood, I won't do that."
   interrupted: "Stopped."
+  ask_language: "Turkish or English?"
+  language_set: "Alright, English it is."
   error: "Sorry, something went wrong: {error}"
   no_api_key: "I can't reach my language model. Set ANTHROPIC_API_KEY in the .env file, or run ant auth login."
   on_screen: "The details are on screen."

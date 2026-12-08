@@ -47,7 +47,9 @@ class WhisperSTT:
             device = "cpu"
         log.info("Whisper '%s' loaded on %s", self.model_name, device)
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe(self, audio: np.ndarray, prefer: str | None = None) -> str:
+        """`prefer`: the conversation's language. It wins unless another allowed language is clearly
+        more likely — forcing the wrong language makes Whisper *translate* instead of transcribe."""
         if self.model is None:
             self.load()
         if audio.size < 16000 * 0.3:
@@ -55,7 +57,7 @@ class WhisperSTT:
         samples = audio.astype(np.float32) / 32768.0
         language = self.language
         if len(self.languages) > 1:
-            language = self.detect(samples)
+            language = self.detect(samples, prefer)
         self.last_language = language
         segments, _ = self.model.transcribe(
             samples, language=language, beam_size=1, vad_filter=True,
@@ -65,7 +67,7 @@ class WhisperSTT:
         text = " ".join(parts).strip()
         return "" if text.lower() in _HALLUCINATIONS else text
 
-    def detect(self, samples: np.ndarray) -> str:
+    def detect(self, samples: np.ndarray, prefer: str | None = None) -> str:
         """Which of the allowed languages is this? (Whisper's guess, limited to self.languages.)"""
         try:
             _, _, probs = self.model.detect_language(samples, vad_filter=True)
@@ -74,5 +76,10 @@ class WhisperSTT:
             return self.language
         allowed = {code: p for code, p in probs if code in self.languages}
         best = max(allowed, key=allowed.get) if allowed else self.language
-        log.info("spoken language: %s (%s)", best, ", ".join(f"{c} {p:.2f}" for c, p in allowed.items()))
+        if prefer in allowed and best != prefer:
+            # stay in the conversation's language unless the other one is a clear winner
+            if not (allowed[best] >= 0.6 and allowed[best] - allowed[prefer] >= 0.35):
+                best = prefer
+        log.info("spoken language: %s (%s; conversation: %s)", best,
+                 ", ".join(f"{c} {p:.2f}" for c, p in allowed.items()), prefer)
         return best

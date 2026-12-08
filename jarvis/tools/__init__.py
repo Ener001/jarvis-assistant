@@ -129,5 +129,5 @@ registry = ToolRegistry()
 
 
 def load_builtin_tools() -> ToolRegistry:
-    from . import desktop, screen_tools, shell  # noqa: F401  (registration side effects)
+    from . import desktop, screen_tools, shell, whatsapp  # noqa: F401  (registration side effects)
     return registry

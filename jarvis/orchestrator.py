@@ -16,7 +16,9 @@ import dataclasses
 import difflib
 import logging
 import os
+import re
 import threading
+import time
 import webbrowser
 from datetime import datetime
 
@@ -55,6 +57,11 @@ class Orchestrator:
                 log.warning("unknown language in extra_languages: %r", code)
         self.extra_langs = [p for c, p in self.langs.items() if c != lang.stt_language]
         self._prompt_lang: str | None = None   # language of a prompt that arrives as text
+        # The conversation's language: transcription sticks to it unless you clearly switch.
+        # language_mode: auto (detect, sticky) | ask (ask at the start of each conversation) | <code> (fixed)
+        self.language_mode = str(cfg.get("language_mode", "auto") or "auto")
+        self._session_lang: str | None = None
+        self._session_at = 0.0
         self.loop: asyncio.AbstractEventLoop | None = None
         self.state = State.LOADING
         self.wake_enabled = bool(cfg.wake_word.enabled)
@@ -85,7 +92,10 @@ class Orchestrator:
         self._call(self._set_wake, on)
 
     def new_conversation(self):
-        self._call(lambda: self.agent.reset())
+        def reset():
+            self.agent.reset()
+            self._session_lang = None
+        self._call(reset)
 
     def shutdown(self):
         self._call(lambda: self._stop.set())
@@ -112,6 +122,7 @@ class Orchestrator:
         self.agent = make_agent(cfg, agent_lang, self.registry)
         self.ctx = ToolContext(cfg=cfg, bus=self.bus, audit=self.audit, confirm=self._confirm)
         self.stt = make_stt(cfg, self.lang, self.extra_langs)
+        self.ctx.extra["stt"] = self.stt      # tools that transcribe audio (e.g. WhatsApp replies)
         self.router = AudioRouter(cfg.audio.input_device, on_level=self._on_mic_level)
         self.router.on_wake = lambda: self.trigger("wake")
         self.router.on_voice = lambda: self.trigger("voice")   # phone call: speech starts a turn
@@ -180,7 +191,7 @@ class Orchestrator:
         # The wake model only knows the main language: re-read "Hey Jarvis, <request>" with the
         # main (multilingual) model so a request in another language comes through intact.
         async def retranscribe():
-            text = await asyncio.to_thread(self.stt.transcribe, audio)
+            text = await self._transcribe(audio)
             found, again = find_name(text, getattr(self, "_wake_names", [self.cfg.assistant_name]))
             request = again if found and len(again.split()) >= 2 else None
             self._prompt_lang = self.stt.last_language if request else None
@@ -195,6 +206,59 @@ class Orchestrator:
         tts = self.speaker.tts
         if hasattr(tts, "engines"):
             tts.language = code
+
+    # ------------------------------------------------------------ conversation language
+    def _conv_lang(self) -> str | None:
+        if self.language_mode in self.langs:
+            return self.language_mode                      # fixed language
+        idle = float(self.cfg.llm.get("conversation_reset_after_s", 300) or 300)
+        if self._session_lang and time.monotonic() - self._session_at > idle:
+            self._session_lang = None                      # new conversation -> ask / detect afresh
+        return self._session_lang
+
+    def _set_conv_lang(self, code: str):
+        if code in self.langs:
+            self._session_lang, self._session_at = code, time.monotonic()
+            self._use_language(code)
+
+    async def _transcribe(self, audio, prefer: str | None = "conversation") -> str:
+        lang = self._conv_lang() if prefer == "conversation" else prefer
+        return await asyncio.to_thread(self.stt.transcribe, audio, lang)
+
+    _SWITCH = {
+        "tr": re.compile(r"(türkçe|turkce|turkish)\b.*\b(konuş|konus|devam|cevap|speak|talk|switch)|"
+                         r"\b(speak|talk|switch to|answer in|reply in|continue in)\b.*\b(turkish|türkçe)"),
+        "en": re.compile(r"(ingilizce|inglizce|english)\b.*\b(konuş|konus|devam|cevap|speak|talk|switch)|"
+                         r"\b(speak|talk|switch to|answer in|reply in|continue in)\b.*\b(english|ingilizce)"),
+    }
+
+    def _language_switch(self, text: str) -> str | None:
+        low = text.casefold().replace("i̇", "i")     # "İ".casefold() is "i" + combining dot
+        for code, pat in self._SWITCH.items():
+            if code in self.langs and pat.search(low):
+                return code
+        return None
+
+    async def _ask_language(self) -> bool:
+        """language_mode: ask — "Türkçe mi, İngilizce mi?" at the start of a conversation."""
+        self.set_state(State.LISTENING)
+        for code in [c for c in ("tr", "en") if c in self.langs] or list(self.langs):
+            self._use_language(code)
+            await self._say_and_wait(self.langs[code].t("ask_language"))
+        audio = await self._listen(self.cfg.audio.no_speech_timeout_s, chime=False)
+        if audio is None:
+            return False
+        heard = await self._transcribe(audio, prefer=None)
+        low = heard.casefold().replace("i̇", "i")
+        if re.search(r"türk|turk", low):
+            code = "tr"
+        elif re.search(r"ingiliz|ingliz|english|inglis", low):
+            code = "en"
+        else:
+            code = self.stt.last_language
+        self._set_conv_lang(code if code in self.langs else self.main_lang.stt_language)
+        await self._say_and_wait(self.lang.t("language_set"))
+        return True
 
     def _mentions_screen(self, text: str) -> bool:
         return any(p.mentions_screen(text) for p in self.langs.values())
@@ -312,13 +376,18 @@ class Orchestrator:
             text = prompt
             if text is not None and not follow_up and self._ack_pcm is not None and self.call is None:
                 self.player.enqueue(self._ack_pcm)   # acknowledge, then get straight to work
+            if (text is None and not follow_up and self.extra_langs and self.language_mode == "ask"
+                    and self._conv_lang() is None):
+                if not await self._ask_language():
+                    return
+                chime = False                        # we just spoke; go straight to listening
             if text is None:
                 audio = await self._listen(self._follow_up_s() if follow_up else self.cfg.audio.no_speech_timeout_s,
                                            chime=chime and not follow_up)
                 if audio is None:
                     return
                 self.set_state(State.THINKING)
-                text = await asyncio.to_thread(self.stt.transcribe, audio)
+                text = await self._transcribe(audio)
                 if not text:
                     return
                 spoken = self.stt.last_language
@@ -326,7 +395,13 @@ class Orchestrator:
                 spoken = self._prompt_lang or guess_language(text, list(self.langs), self.main_lang.stt_language)
             self._prompt_lang = None
             if self.extra_langs:
-                self._use_language(spoken)
+                switch = self._language_switch(text)
+                self._set_conv_lang(switch or spoken)
+                if switch and len(text.split()) <= 6:     # just "speak Turkish" -> confirm and keep listening
+                    self.bus.transcript.emit(text)
+                    await self._say_and_wait(self.lang.t("language_set"))
+                    await self._interaction(None, False, follow_up=True)
+                    return
             self.bus.transcript.emit(text)
             self.bus.response.emit("")
             self.bus.status.emit("")
@@ -455,7 +530,7 @@ class Orchestrator:
             audio = await self._listen(10, chime=False, show_state=False)
             if audio is None:
                 continue
-            heard = await asyncio.to_thread(self.stt.transcribe, audio)
+            heard = await self._transcribe(audio)
             self.bus.status.emit(f"“{heard}”")
             if self._is_no(heard):
                 return False

@@ -112,6 +112,33 @@ devices only, and every connection must carry the secret pairing key from the QR
 `remote: {enabled: false}`. Limits: the PC must be on with Jarvis running, and iPhones stop the
 microphone when the screen locks (the call screen keeps the screen awake).
 
+## Calling people on WhatsApp
+
+"Call mum on WhatsApp and tell her I'll be late for dinner" (or "Annemi WhatsApp'tan ara, akşam yemeğine geç
+kalacağımı söyle"): Jarvis opens the chat in WhatsApp Desktop on this PC, shows you **who** it found and **what**
+it will say, and calls only after you approve (always, even with `safety.never_ask`). When they pick up, it
+introduces itself as your assistant, gives the message, listens to the answer and tells you what they said.
+Works from your phone too (Jarvis on the PC does the calling).
+
+One-time setup:
+1. Install [VB-CABLE](https://vb-audio.com/Cable/) (free virtual audio cable) and restart.
+2. Check that Windows' sound output is still your speakers/headphones (installing VB-CABLE can switch it to
+   "CABLE Input"). You don't need to touch WhatsApp's settings: for each call Jarvis switches WhatsApp's microphone
+   to "CABLE Output" and back afterwards, so your own WhatsApp calls keep using your real microphone.
+   (Jarvis speaks into "CABLE Input"; the other person's voice is picked up from your speakers.)
+3. Optional: nicknames in `config.yaml` → `whatsapp.contacts: {annem: "Anne"}`, and `persona.owner_name`.
+
+## Personality and languages
+
+`persona.style` picks how Jarvis behaves: `butler` (J.A.R.V.I.S.-style, "sir" / "efendim"), `friend`, `professional`,
+`classic` or `custom`; add your own instructions in `persona.prompt`. Per-language voices: `tts.voices`
+(e.g. `en: en-US-AndrewMultilingualNeural` sounds especially natural).
+
+With `extra_languages: [tr]`, `language_mode` decides how the language is chosen: `auto` (detected, but sticks to
+the conversation's language so a Turkish sentence is never "translated" into English), `ask` (Jarvis asks
+"Türkçe mi, İngilizce mi?" at the start of each conversation), or a fixed `en` / `tr`. Say "Türkçe konuşalım" /
+"speak English" to switch at any time.
+
 ## Screen understanding
 
 - The screenshot is taken of the window that was active when you spoke. Jarvis's window never takes focus,

@@ -17,6 +17,8 @@ strings:
   confirm_prompt: "Bunun için onayınız gerekiyor. Evet ya da hayır deyin veya düğmeleri kullanın."
   confirm_denied: "Anlaşıldı, yapmıyorum."
   interrupted: "Durdum."
+  ask_language: "Türkçe mi, İngilizce mi?"
+  language_set: "Tamam, Türkçe devam edelim."
   error: "Üzgünüm, bir sorun oluştu: {error}"
   no_api_key: "Dil modeline ulaşamıyorum. .env dosyasında ANTHROPIC_API_KEY ayarlayın veya ant auth login çalıştırın."
   on_screen: "Ayrıntılar ekranda."

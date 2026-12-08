@@ -46,13 +46,15 @@ def make_stt(cfg, lang, extra_langs=()) -> STT:
 
 def make_tts(cfg, lang, extra_langs=()) -> TTS:
     """tts.voice applies to the main language; other languages use their language pack's voice."""
+    voices = dict(cfg.tts.get("voices") or {})          # per-language override, e.g. {tr: tr-TR-EmelNeural}
     main_voice = lang.edge_voice if cfg.tts.voice == "auto" else cfg.tts.voice
+    main_voice = voices.get(lang.stt_language, main_voice)
     if not extra_langs:
         return _tts_engine(cfg, lang, main_voice)
     from .tts import PerLanguageTTS
     engines = {lang.stt_language: _tts_engine(cfg, lang, main_voice)}
     for x in extra_langs:
-        engines[x.stt_language] = _tts_engine(cfg, x, x.edge_voice)
+        engines[x.stt_language] = _tts_engine(cfg, x, voices.get(x.stt_language, x.edge_voice))
     return PerLanguageTTS(engines, lang.stt_language)
 
 

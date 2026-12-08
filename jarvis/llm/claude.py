@@ -8,7 +8,7 @@ import time
 
 import anthropic
 
-from . import SYSTEM_PROMPT, AgentCallbacks, AuthError, RefusedError
+from . import SYSTEM_PROMPT, AgentCallbacks, AuthError, RefusedError, persona_text
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +22,8 @@ class ClaudeAgent:
         self.client = anthropic.AsyncAnthropic()
         self.system = [{
             "type": "text",
-            "text": SYSTEM_PROMPT.format(name=cfg.assistant_name, reply_instruction=lang.reply_instruction),
+            "text": SYSTEM_PROMPT.format(name=cfg.assistant_name, reply_instruction=lang.reply_instruction,
+                                         persona=persona_text(cfg)),
             "cache_control": {"type": "ephemeral"},
         }]
         self.tools = registry.specs()

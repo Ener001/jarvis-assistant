@@ -38,3 +38,7 @@ sherpa-onnx>=2.0
 # Phone calls (remote call screen served over Tailscale)
 aiohttp>=3.9
 qrcode>=7.4
+
+# WhatsApp calls (drive WhatsApp Desktop, capture the other side's voice)
+pywinauto>=0.6.8
+soundcard>=0.4.3
