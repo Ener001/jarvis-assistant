@@ -8,6 +8,17 @@ import numpy as np
 RATE = 24000
 
 
+class PerLanguageTTS:
+    """Several TTS engines, one per language; set .language before speaking."""
+
+    def __init__(self, engines: dict, language: str):
+        self.engines, self.language = engines, language
+
+    async def synthesize(self, text: str) -> np.ndarray:
+        engine = self.engines.get(self.language) or next(iter(self.engines.values()))
+        return await engine.synthesize(text)
+
+
 class EdgeTTS:
     """Microsoft Edge neural voices: free, natural, needs internet. `edge-tts --list-voices` lists them."""
 

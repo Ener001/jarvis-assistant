@@ -12,6 +12,7 @@ the engine reports back only through Bus signals.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import difflib
 import logging
 import os
@@ -26,12 +27,12 @@ from .config import LOG_DIR
 
 HISTORY_PATH = LOG_DIR / "history.md"
 from .events import Bus, State
-from .i18n import LanguagePack, normalize
+from .i18n import LanguagePack, guess_language, load_language, normalize
 from .llm import AgentCallbacks, AuthError, RefusedError, make_agent
 from .safety import AuditLog
 from .speech import make_stt, make_tts, make_wake_detector
 from .speech.speaker import SentenceSplitter, Speaker
-from .speech.voice_wake import VoiceWake
+from .speech.voice_wake import VoiceWake, find_name
 from .speech.voiceprint import PROFILE_PATH, VoicePrint
 from .tools import ToolContext, load_builtin_tools
 from .tools.shell import run_powershell_command
@@ -42,6 +43,18 @@ log = logging.getLogger(__name__)
 class Orchestrator:
     def __init__(self, cfg, lang: LanguagePack, bus: Bus):
         self.cfg, self.lang, self.bus = cfg, lang, bus
+        # Extra languages (config: extra_languages) are understood and answered in kind;
+        # self.lang always points at the pack of the language spoken in the current turn.
+        self.main_lang = lang
+        self.langs = {lang.stt_language: lang}
+        for code in cfg.get("extra_languages") or []:
+            try:
+                pack = load_language(code)
+                self.langs.setdefault(pack.stt_language, pack)
+            except FileNotFoundError:
+                log.warning("unknown language in extra_languages: %r", code)
+        self.extra_langs = [p for c, p in self.langs.items() if c != lang.stt_language]
+        self._prompt_lang: str | None = None   # language of a prompt that arrives as text
         self.loop: asyncio.AbstractEventLoop | None = None
         self.state = State.LOADING
         self.wake_enabled = bool(cfg.wake_word.enabled)
@@ -87,12 +100,18 @@ class Orchestrator:
         self.set_state(State.LOADING)
         self.audit = AuditLog(LOG_DIR / "actions.jsonl", cfg.safety.audit_log)
         self.player = Player(cfg.audio.output_device, on_level=self.bus.speak_level.emit)
-        self.speaker = Speaker(make_tts(cfg, self.lang), self.player, on_start=self._on_speech_start)
+        self.speaker = Speaker(make_tts(cfg, self.lang, self.extra_langs), self.player, on_start=self._on_speech_start)
         self.speaker.start()
         self.registry = load_builtin_tools()
-        self.agent = make_agent(cfg, self.lang, self.registry)
+        agent_lang = self.lang
+        if self.extra_langs:
+            names = " or ".join(p.name for p in self.langs.values())
+            agent_lang = dataclasses.replace(self.lang, reply_instruction=(
+                f"The user may speak {names}. Each message is tagged with the language it was spoken in: "
+                "always reply in that language, even if tool output or the screen is in another language."))
+        self.agent = make_agent(cfg, agent_lang, self.registry)
         self.ctx = ToolContext(cfg=cfg, bus=self.bus, audit=self.audit, confirm=self._confirm)
-        self.stt = make_stt(cfg, self.lang)
+        self.stt = make_stt(cfg, self.lang, self.extra_langs)
         self.router = AudioRouter(cfg.audio.input_device, on_level=self._on_mic_level)
         self.router.on_wake = lambda: self.trigger("wake")
         self.router.on_voice = lambda: self.trigger("voice")   # phone call: speech starts a turn
@@ -146,12 +165,45 @@ class Orchestrator:
                 if model == "auto":
                     model = "base.en" if self.lang.stt_language == "en" else "base"
                 vw = VoiceWake(vp, model, self.lang.stt_language, [self.cfg.assistant_name],
-                               on_wake=lambda rest: self.trigger("wake", rest))
+                               on_wake=lambda rest, audio: self._call(self._on_voice_wake, rest, audio))
+                self._wake_names = vw.names
                 await asyncio.to_thread(vw.load)
                 self.router.on_burst = vw.submit
         except Exception as e:
             log.exception("voice profile failed to load")
             self.bus.notify.emit("Voice profile", f"Couldn't load your voice profile: {e}")
+
+    def _on_voice_wake(self, rest, audio):
+        if rest is None or not self.extra_langs:
+            self._on_trigger("wake", rest, False)
+            return
+        # The wake model only knows the main language: re-read "Hey Jarvis, <request>" with the
+        # main (multilingual) model so a request in another language comes through intact.
+        async def retranscribe():
+            text = await asyncio.to_thread(self.stt.transcribe, audio)
+            found, again = find_name(text, getattr(self, "_wake_names", [self.cfg.assistant_name]))
+            request = again if found and len(again.split()) >= 2 else None
+            self._prompt_lang = self.stt.last_language if request else None
+            self._on_trigger("wake", request, False)
+        asyncio.create_task(retranscribe())
+
+    def _use_language(self, code: str):
+        pack = self.langs.get(code)
+        if pack is None:
+            return
+        self.lang = pack
+        tts = self.speaker.tts
+        if hasattr(tts, "engines"):
+            tts.language = code
+
+    def _mentions_screen(self, text: str) -> bool:
+        return any(p.mentions_screen(text) for p in self.langs.values())
+
+    def _is_yes(self, text: str) -> bool:
+        return any(p._has_any(text, p.yes_words) for p in self.langs.values()) and not self._is_no(text)
+
+    def _is_no(self, text: str) -> bool:
+        return any(p.is_no(text) for p in self.langs.values())
 
     async def _start_remote(self):
         if not (self.cfg.get("remote") or {}).get("enabled", False):
@@ -269,6 +321,12 @@ class Orchestrator:
                 text = await asyncio.to_thread(self.stt.transcribe, audio)
                 if not text:
                     return
+                spoken = self.stt.last_language
+            else:   # typed / hotkey prompt, or a request re-read from the wake phrase
+                spoken = self._prompt_lang or guess_language(text, list(self.langs), self.main_lang.stt_language)
+            self._prompt_lang = None
+            if self.extra_langs:
+                self._use_language(spoken)
             self.bus.transcript.emit(text)
             self.bus.response.emit("")
             self.bus.status.emit("")
@@ -276,7 +334,7 @@ class Orchestrator:
             if await self._run_custom_command(text):
                 self._write_history(text, "(voice command from config.yaml)")
             else:
-                answer = await self._ask_llm(text, with_screen or self.lang.mentions_screen(text))
+                answer = await self._ask_llm(text, with_screen or self._mentions_screen(text))
                 self._write_history(text, answer)
             if self._follow_up_s() > 0:
                 await self._interaction(None, False, follow_up=True)
@@ -329,7 +387,8 @@ class Orchestrator:
             cap = await asyncio.to_thread(screen.capture, "active_window", self.ctx.fg_hwnd, s.max_long_edge, s.jpeg_quality)
             self.ctx.last_capture = cap
             content += [cap.content_block(), {"type": "text", "text": cap.describe()}]
-        content.append({"type": "text", "text": f"[{datetime.now():%A %d %B %Y, %H:%M}] {text}"})
+        tag = f" [language: {self.lang.name}]" if self.extra_langs else ""
+        content.append({"type": "text", "text": f"[{datetime.now():%A %d %B %Y, %H:%M}]{tag} {text}"})
 
         splitter, shown = SentenceSplitter(), []
 
@@ -398,9 +457,9 @@ class Orchestrator:
                 continue
             heard = await asyncio.to_thread(self.stt.transcribe, audio)
             self.bus.status.emit(f"“{heard}”")
-            if self.lang.is_no(heard):
+            if self._is_no(heard):
                 return False
-            if self.lang.is_yes(heard):
+            if self._is_yes(heard):
                 return True
         return None   # leave it to the buttons
 

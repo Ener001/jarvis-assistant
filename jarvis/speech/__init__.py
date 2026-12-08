@@ -33,18 +33,30 @@ def make_wake_detector(cfg) -> WakeDetector | None:
     raise ValueError(f"unknown wake word engine {cfg.wake_word.engine!r}")
 
 
-def make_stt(cfg, lang) -> STT:
+def make_stt(cfg, lang, extra_langs=()) -> STT:
     if cfg.stt.engine == "faster_whisper":
         from .stt import WhisperSTT
         model = lang.whisper_model if cfg.stt.model == "auto" else cfg.stt.model
-        if lang.stt_language != "en" and model.endswith(".en"):
+        languages = [lang.stt_language, *(x.stt_language for x in extra_langs)]
+        if any(code != "en" for code in languages) and model.endswith(".en"):
             model = model[:-3]  # English-only checkpoints can't do other languages
-        return WhisperSTT(model, cfg.stt.device, cfg.stt.compute_type, lang.stt_language)
+        return WhisperSTT(model, cfg.stt.device, cfg.stt.compute_type, lang.stt_language, languages=languages)
     raise ValueError(f"unknown STT engine {cfg.stt.engine!r}")
 
 
-def make_tts(cfg, lang) -> TTS:
-    voice = lang.edge_voice if cfg.tts.voice == "auto" else cfg.tts.voice
+def make_tts(cfg, lang, extra_langs=()) -> TTS:
+    """tts.voice applies to the main language; other languages use their language pack's voice."""
+    main_voice = lang.edge_voice if cfg.tts.voice == "auto" else cfg.tts.voice
+    if not extra_langs:
+        return _tts_engine(cfg, lang, main_voice)
+    from .tts import PerLanguageTTS
+    engines = {lang.stt_language: _tts_engine(cfg, lang, main_voice)}
+    for x in extra_langs:
+        engines[x.stt_language] = _tts_engine(cfg, x, x.edge_voice)
+    return PerLanguageTTS(engines, lang.stt_language)
+
+
+def _tts_engine(cfg, lang, voice: str) -> TTS:
     if cfg.tts.engine == "edge":
         from .tts import EdgeTTS
         return EdgeTTS(voice, cfg.tts.rate)

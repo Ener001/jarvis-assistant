@@ -4,6 +4,7 @@
 
 assistant_name: Jarvis
 language: en            # language pack in jarvis/i18n/<code>.yaml (en, tr, ...)
+extra_languages: []     # also understand these, e.g. [tr]: Jarvis hears which one you spoke and answers in it
 
 llm:
   provider: anthropic

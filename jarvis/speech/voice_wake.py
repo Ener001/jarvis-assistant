@@ -37,7 +37,7 @@ def find_name(text: str, names: list[str]) -> tuple[bool, str]:
 
 class VoiceWake:
     def __init__(self, voiceprint, model: str, language: str, names: list[str],
-                 on_wake: Callable[[str | None], None]):
+                 on_wake: Callable[[str | None, np.ndarray], None]):
         self.vp, self.model_name, self.language = voiceprint, model, language
         self.names = list(dict.fromkeys([*names, *voiceprint.wake_aliases]))
         self.on_wake = on_wake
@@ -77,6 +77,6 @@ class VoiceWake:
                 found, rest = find_name(text, self.names)
                 log.info("voice burst (speaker %.2f): %r -> wake=%s", score, text, found)
                 if found:
-                    self.on_wake(rest if len(rest.split()) >= 2 else None)
+                    self.on_wake(rest if len(rest.split()) >= 2 else None, audio)
             except Exception:
                 log.exception("voice wake check failed")

@@ -13,9 +13,13 @@ _HALLUCINATIONS = {"thank you.", "thanks for watching!", "thank you for watching
 
 
 class WhisperSTT:
-    def __init__(self, model: str, device: str, compute_type: str, language: str, hint: str = "Jarvis"):
+    def __init__(self, model: str, device: str, compute_type: str, language: str, hint: str = "Jarvis",
+                 languages: list[str] | None = None):
+        """`languages` with more than one entry = detect which of them was spoken (see last_language)."""
         self.model_name, self.device, self.compute_type = model, device, compute_type
         self.language, self.hint = language, hint
+        self.languages = list(dict.fromkeys(languages or [language]))
+        self.last_language = language
         self.model = None
 
     def load(self):
@@ -49,10 +53,26 @@ class WhisperSTT:
         if audio.size < 16000 * 0.3:
             return ""
         samples = audio.astype(np.float32) / 32768.0
+        language = self.language
+        if len(self.languages) > 1:
+            language = self.detect(samples)
+        self.last_language = language
         segments, _ = self.model.transcribe(
-            samples, language=self.language, beam_size=1, vad_filter=True,
+            samples, language=language, beam_size=1, vad_filter=True,
             condition_on_previous_text=False, initial_prompt=f"{self.hint}.",
         )
         parts = [s.text.strip() for s in segments if s.no_speech_prob < 0.7]
         text = " ".join(parts).strip()
         return "" if text.lower() in _HALLUCINATIONS else text
+
+    def detect(self, samples: np.ndarray) -> str:
+        """Which of the allowed languages is this? (Whisper's guess, limited to self.languages.)"""
+        try:
+            _, _, probs = self.model.detect_language(samples, vad_filter=True)
+        except Exception:
+            log.debug("language detection failed", exc_info=True)
+            return self.language
+        allowed = {code: p for code, p in probs if code in self.languages}
+        best = max(allowed, key=allowed.get) if allowed else self.language
+        log.info("spoken language: %s (%s)", best, ", ".join(f"{c} {p:.2f}" for c, p in allowed.items()))
+        return best

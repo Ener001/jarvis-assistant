@@ -172,6 +172,12 @@ instruction. Then set `language: <code>`. Turkish (`tr`) is already included: it
 `small` model and the `tr-TR-AhmetNeural` voice. The wake phrase stays "Hey Jarvis" unless you train your own
 openWakeWord model.
 
+**Speaking two languages.** Keep `language: en` and add `extra_languages: [tr]`. Jarvis then detects whether
+you spoke English or Turkish on every turn, answers in that language with that language's voice, and accepts
+yes/no and "look at my screen" words in both. "Hey Jarvis, ekranımda ne var?" works too. This switches Whisper
+to the multilingual `small` model (downloaded once, ~480 MB); for better Turkish accuracy set
+`stt.model: medium` (slower on CPU).
+
 ## Extending the engines
 
 - **STT / TTS / wake word**: implement the small protocols in `jarvis/speech/__init__.py` and add a branch to

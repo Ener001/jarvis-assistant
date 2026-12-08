@@ -54,6 +54,20 @@ class LanguagePack:
         return self._has_any(text, self.no_words)
 
 
+_TURKISH_CHARS = set("çğıöşüÇĞİÖŞÜ")
+_TURKISH_WORDS = {"ne", "bu", "bir", "ve", "mi", "mı", "mu", "mü", "nasıl", "neden", "aç", "kapat", "şu", "ben",
+                  "sen", "bana", "benim", "var", "yok", "değil", "evet", "hayır", "lütfen", "hava", "saat", "kaç"}
+
+
+def guess_language(text: str, codes: list[str], default: str) -> str:
+    """Cheap guess for typed text (spoken text gets Whisper's detection instead)."""
+    if "tr" in codes:
+        words = set(normalize(text).split())
+        if any(c in _TURKISH_CHARS for c in text) or len(words & _TURKISH_WORDS) >= 2:
+            return "tr"
+    return default
+
+
 def available_languages() -> list[str]:
     return sorted(p.stem for p in _DIR.glob("*.yaml"))
 
