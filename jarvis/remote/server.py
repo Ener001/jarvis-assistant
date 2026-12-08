@@ -92,7 +92,14 @@ class RemoteServer:
 
     # ---- lifecycle ---------------------------------------------------------
     async def start(self):
-        app = web.Application()
+        @web.middleware
+        async def no_cache(request, handler):
+            resp = await handler(request)
+            if request.path != "/ws":
+                self._no_cache(resp)       # always serve the current call screen after an update
+            return resp
+
+        app = web.Application(middlewares=[no_cache])
         app.router.add_get("/", self._index)
         app.router.add_get("/ws", self._ws)
         app.router.add_static("/static/", WEB_DIR, show_index=False)

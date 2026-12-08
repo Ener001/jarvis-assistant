@@ -27,6 +27,11 @@ token = localStorage.getItem("jarvis_token");
 let ws = null, connected = false, inCall = false, muted = false, state = "offline";
 let ctx = null, micStream = null, micNode = null, micAnalyser = null, outGain = null, outAnalyser = null;
 let nextTime = 0, sources = [], wakeLock = null, retry = 1000;
+// Loudspeaker mode (default): the phone's echo canceller is off, because on Android it switches audio
+// to "call mode" and plays Jarvis through the quiet earpiece. Echo is avoided instead by not sending
+// the mic while Jarvis's voice is playing. Off = earpiece + echo cancelling (hold it like a phone call).
+let speaker = localStorage.getItem("jarvis_speaker") !== "0";
+const echoTail = 0.35;   // seconds after playback ends before the mic counts again
 
 function toast(text, ms = 3000) {
   const t = $("toast"); t.textContent = text; t.style.display = "block";
@@ -45,6 +50,7 @@ function updateButtons() {
   $("call").textContent = inCall ? "Hang up" : "Call";
   $("call").classList.toggle("hang", inCall);
   for (const id of ["talk", "mute", "text", "send"]) $(id).disabled = !inCall;
+  $("spk").textContent = speaker ? "🔊 Speaker" : "📞 Earpiece";
   $("mute").classList.toggle("on", muted);
   $("mute").textContent = muted ? "Unmute" : "Mute";
 }
@@ -89,13 +95,17 @@ async function startCall() {
     ctx = ctx || new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
     await ctx.resume();
     micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      audio: { echoCancellation: !speaker, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
     await ctx.audioWorklet.addModule("/static/worklet.js");
     const src = ctx.createMediaStreamSource(micStream);
     micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 512;
     micNode = new AudioWorkletNode(ctx, "downsampler");
-    micNode.port.onmessage = (e) => { if (inCall && !muted && ws && ws.readyState === 1) ws.send(e.data); };
+    micNode.port.onmessage = (e) => {
+      if (!inCall || muted || !ws || ws.readyState !== 1) return;
+      if (speaker && ctx.currentTime < nextTime + echoTail) return;   // Jarvis is talking: don't hear ourselves
+      ws.send(e.data);
+    };
     const sink = ctx.createGain(); sink.gain.value = 0;            // keeps the worklet running, silently
     src.connect(micAnalyser); src.connect(micNode); micNode.connect(sink); sink.connect(ctx.destination);
     if (!outGain) {
@@ -228,6 +238,10 @@ $("call").onclick = () => (inCall ? endCall() : startCall());
 $("talk").onclick = () => send({ type: "talk" });
 $("orb").onclick = () => { if (inCall) send({ type: "talk" }); };
 $("mute").onclick = () => { muted = !muted; updateButtons(); };
+$("spk").onclick = async () => {
+  speaker = !speaker; localStorage.setItem("jarvis_speaker", speaker ? "1" : "0"); updateButtons();
+  if (inCall) { endCall(); await startCall(); }      // the mic has to be reopened with the new setting
+};
 $("allow").onclick = () => send({ type: "confirm", ok: true });
 $("deny").onclick = () => send({ type: "confirm", ok: false });
 $("ask").onsubmit = (e) => {
