@@ -128,6 +128,29 @@ One-time setup:
    (Jarvis speaks into "CABLE Input"; the other person's voice is picked up from your speakers.)
 3. Optional: nicknames in `config.yaml` → `whatsapp.contacts: {annem: "Anne"}`, and `persona.owner_name`.
 
+**Play someone a song:** "Ali'yi ara, şu şarkıyı dinlet: Barış Manço Gülpembe" (or a YouTube / Spotify link).
+Jarvis fetches the song before dialing, introduces it, plays it into the call (it stops if they hang up), then
+listens for their reply. Spotify songs are DRM-protected, so a Spotify link is looked up on YouTube by title and
+artist. Longest song: `whatsapp.song_max_s` (300 s). WhatsApp's noise suppression is made for voices, so music
+can sound a bit thin.
+
+**Listen in from your phone:** when you're on a phone call with Jarvis and ask it to call someone, you hear the
+WhatsApp call live on your phone (what Jarvis says, the song, the other person). Turn it on or off with the
+**🎧 Hear calls** button on the phone screen (remembered on the phone; default `whatsapp.listen_on_phone`).
+
+**Group calls:** "Tuna, Deniz ve Cansın'ı ara, akşam yemeğe gelip gelmeyeceklerini sor" rings the first one and
+adds the others to the same call ("Add people").
+
+**Meetings:** "Tuna ve Deniz'le toplantı başlat" starts a WhatsApp group call that you talk in yourself (your own
+microphone); Jarvis just rings everyone in.
+
+**Scheduled calls and meetings:** "Yarın 10:00'da annemi ara, günaydın de" or "Cuma 15:00'te Tuna, Deniz ve
+Cansın'la proje toplantısı ayarla, hepsine davet gönder". You approve it once when it's scheduled (the invitation
+message is sent right away, if you asked for one). At that time Jarvis shows a notice, waits 15 seconds and runs
+it, then tells you how it went. Ask "neler planlı?" to list them and "şunu iptal et" to cancel. Jobs are kept in
+`data/schedule.json`; **the PC and Jarvis have to be on at that time** (a job more than 15 minutes late is skipped
+and you're told). WhatsApp Desktop itself can't schedule calls, so Jarvis does it.
+
 ## Personality and languages
 
 `persona.style` picks how Jarvis behaves: `butler` (J.A.R.V.I.S.-style, "sir" / "efendim"), `friend`, `professional`,
@@ -138,6 +161,19 @@ With `extra_languages: [tr]`, `language_mode` decides how the language is chosen
 the conversation's language so a Turkish sentence is never "translated" into English), `ask` (Jarvis asks
 "Türkçe mi, İngilizce mi?" at the start of each conversation), or a fixed `en` / `tr`. Say "Türkçe konuşalım" /
 "speak English" to switch at any time.
+
+## Video conversation and face recognition (PC)
+
+Say **"görüntülü konuşalım"** / **"turn on the camera"** (or tray → *Video conversation*). A small camera
+window opens and Jarvis sees you with every question: show it something, ask "what am I holding?".
+"Kamerayı kapat" / "turn off the camera" or closing the window ends it. Even with the camera off, Jarvis can
+take a single look when you ask ("can you see me?" → `look_through_camera`).
+
+**Teach it your face:** tray → *Train my face…* (`python -m jarvis.face_enroll`, ~15 s, only you in view).
+Jarvis then labels you by name and anyone else as unknown, and it won't share your private things or act for
+someone it doesn't recognize when you aren't in view. Face detection and recognition run locally (OpenCV
+YuNet + SFace, downloaded to `models/` on first use). The profile stays in `data/face_profile.npz`. Webcam
+frames are sent to Claude only during a video conversation or a requested look, the same way screenshots are.
 
 ## Screen understanding
 
@@ -190,6 +226,15 @@ commands:
 Action types: `open_app` (`target` can be a list, or a full `.exe` path), `open_url`, `powershell` (trusted, because you wrote it), `keys`, and `prompt`
 (sends a fixed prompt to Claude, optionally with the screen). `hotkeys` accept `toggle`, `prompt` and
 `show_window`.
+
+A phrase containing a number works as a code word: the digits must be heard exactly, so `"protocol 2608"`
+won't fire on "2609". Example (shutdown in 10 s; `shutdown /a` cancels):
+
+```yaml
+  - phrases: ["protocol 2608", "protokol 2608"]
+    say: "Shutting down in ten seconds."
+    action: {type: powershell, command: "shutdown.exe /s /t 10"}
+```
 
 ## Adding a language
 

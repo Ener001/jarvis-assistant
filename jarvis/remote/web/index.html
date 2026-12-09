@@ -44,6 +44,7 @@
   #call.hang { background:#e0314f; }
   #talk, #mute { flex:1; }
   #mute.on { background:#7a2230; }
+  #listen.off { background:#141a28; color:var(--dim); }
   #allow { background:#11a36b; } #deny { background:#e0314f; }
   form { display:flex; gap:8px; margin-top:10px; }
   input[type=text] { flex:1; font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--line);
@@ -89,13 +90,16 @@
     <button id="call" disabled>Call</button>
     <button id="talk" disabled>Talk</button>
   </div>
-  <div class="row" style="margin-top:10px"><button id="spk" style="flex:1;padding:10px 0;font-size:14px">🔊 Speaker</button></div>
+  <div class="row" style="margin-top:10px">
+    <button id="spk" style="flex:1;padding:10px 0;font-size:14px">🔊 Speaker</button>
+    <button id="listen" style="flex:1;padding:10px 0;font-size:14px">🎧 Hear calls: on</button>
+  </div>
   <form id="ask" autocomplete="off">
     <input type="text" id="text" placeholder="Type a message…" enterkeyhint="send" disabled>
     <button type="submit" id="send" disabled>Send</button>
   </form>
 </div>
 <div id="toast"></div>
-<script src="/static/app.js?v=2"></script>
+<script src="/static/app.js?v=3"></script>
 </body>
 </html>

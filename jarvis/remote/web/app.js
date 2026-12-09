@@ -31,6 +31,9 @@ let nextTime = 0, sources = [], wakeLock = null, retry = 1000;
 // to "call mode" and plays Jarvis through the quiet earpiece. Echo is avoided instead by not sending
 // the mic while Jarvis's voice is playing. Off = earpiece + echo cancelling (hold it like a phone call).
 let speaker = localStorage.getItem("jarvis_speaker") !== "0";
+// "Hear calls": when Jarvis calls someone on WhatsApp, the call (what Jarvis says, the song, their voice)
+// is streamed here too. null = use the PC's default (config: whatsapp.listen_on_phone)
+let listen = localStorage.getItem("jarvis_listen");
 const echoTail = 0.35;   // seconds after playback ends before the mic counts again
 
 function toast(text, ms = 3000) {
@@ -51,6 +54,9 @@ function updateButtons() {
   $("call").classList.toggle("hang", inCall);
   for (const id of ["talk", "mute", "text", "send"]) $(id).disabled = !inCall;
   $("spk").textContent = speaker ? "🔊 Speaker" : "📞 Earpiece";
+  const hear = listen !== "0";
+  $("listen").textContent = hear ? "🎧 Hear calls: on" : "🎧 Hear calls: off";
+  $("listen").classList.toggle("off", !hear);
   $("mute").classList.toggle("on", muted);
   $("mute").textContent = muted ? "Unmute" : "Mute";
 }
@@ -61,7 +67,10 @@ function connect() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { connected = true; retry = 1000; updateButtons(); };
+  ws.onopen = () => {
+    connected = true; retry = 1000; updateButtons();
+    if (listen !== null) send({ type: "listen_calls", on: listen !== "0" });
+  };
   ws.onmessage = (e) => (typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playPcm(e.data));
   ws.onclose = (e) => {
     const wasCall = inCall;
@@ -86,6 +95,10 @@ function onEvent(ev) {
     case "confirm_done": $("confirm").style.display = "none"; break;
     case "notify": toast(`${ev.title}: ${ev.text}`, 4000); break;
     case "stop_audio": stopPlayback(); break;
+    case "listen_calls":
+      listen = ev.on ? "1" : "0"; updateButtons();
+      if (ev.changed) toast(ev.on ? "You'll hear Jarvis's WhatsApp calls here" : "WhatsApp calls won't play here");
+      break;
   }
 }
 
@@ -241,6 +254,11 @@ $("mute").onclick = () => { muted = !muted; updateButtons(); };
 $("spk").onclick = async () => {
   speaker = !speaker; localStorage.setItem("jarvis_speaker", speaker ? "1" : "0"); updateButtons();
   if (inCall) { endCall(); await startCall(); }      // the mic has to be reopened with the new setting
+};
+$("listen").onclick = () => {
+  const on = listen === "0";
+  localStorage.setItem("jarvis_listen", on ? "1" : "0");
+  send({ type: "listen_calls", on, user: true });
 };
 $("allow").onclick = () => send({ type: "confirm", ok: true });
 $("deny").onclick = () => send({ type: "confirm", ok: false });

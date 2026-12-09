@@ -42,3 +42,9 @@ qrcode>=7.4
 # WhatsApp calls (drive WhatsApp Desktop, capture the other side's voice)
 pywinauto>=0.6.8
 soundcard>=0.4.3
+
+# Webcam + face recognition (video conversation)
+opencv-python>=4.9
+
+# Songs played into WhatsApp calls (YouTube audio; Spotify links are looked up on YouTube)
+yt-dlp>=2025.1

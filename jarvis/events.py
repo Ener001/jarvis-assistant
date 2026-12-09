@@ -34,3 +34,4 @@ class Bus(QObject):
     clear_annotations = Signal()
     show_window = Signal()
     notify = Signal(str, str)            # title, message (tray balloon)
+    video_changed = Signal(bool)         # video conversation (webcam) on/off

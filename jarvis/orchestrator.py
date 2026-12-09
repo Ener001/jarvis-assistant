@@ -91,6 +91,65 @@ class Orchestrator:
     def set_wake_enabled(self, on: bool):
         self._call(self._set_wake, on)
 
+    def set_video(self, on: bool):
+        """Video conversation on the PC: Jarvis sees you through the webcam (thread-safe)."""
+        self._call(lambda: asyncio.ensure_future(self._set_video(on)))
+
+    async def _set_video(self, on: bool, announce: bool = False):
+        from . import vision
+        ccfg = self.cfg.get("camera") or {}
+        if on and (self.camera is None or not self.camera.running):
+            cam = vision.Camera(int(ccfg.get("index", 0)), ccfg.get("owner_threshold"))
+            cam.faceid = self.ctx.extra.get("faceid")
+            cam.start()
+            frame, _ = await asyncio.to_thread(cam.wait_frame, 30)
+            if frame is None:
+                cam.stop()
+                self.bus.notify.emit("Camera", cam.error or "The camera didn't deliver a picture.")
+                self.bus.video_changed.emit(False)
+                if announce:
+                    await self._say_and_wait(self.lang.t("camera_failed"))
+                return
+            self.camera = cam
+            self.ctx.extra["camera"] = cam
+            if cam.faceid is not None:
+                self.ctx.extra["faceid"] = cam.faceid
+            self.bus.video_changed.emit(True)
+            log.info("video conversation on")
+            if announce:
+                await asyncio.sleep(0.8)                  # let face recognition look once
+                _, faces = cam.latest()
+                owner = (self.cfg.get("persona") or {}).get("owner_name", "")
+                key = "camera_on_owner" if any(f.is_owner for f in faces) else "camera_on"
+                await self._say_and_wait(self.lang.t(key, name=owner or ""))
+        elif not on and self.camera is not None:
+            cam, self.camera = self.camera, None
+            self.ctx.extra.pop("camera", None)
+            await asyncio.to_thread(cam.stop)
+            self.bus.video_changed.emit(False)
+            log.info("video conversation off")
+            if announce:
+                await self._say_and_wait(self.lang.t("camera_off"))
+        else:
+            self.bus.video_changed.emit(bool(self.camera and self.camera.running))
+
+    _VIDEO_ON = re.compile(r"(görüntülü|goruntulu|video)\s*(konuş|konus|görüş|gorus|mod|call|chat|mode)|"
+                           r"kamera(yı|yi|ı|i)?\s*(aç|ac)|(turn on|open|start)\s*(the\s*)?(camera|webcam|video)|"
+                           r"\bsee me\b|beni\s*gör")
+    _VIDEO_OFF = re.compile(r"kamera(yı|yi|ı|i)?\s*(kapat|kapa)|görüntü(yü|yu)?\s*kapat|"
+                            r"(görüntülü|goruntulu|video)\s*\w*\s*(bitir|kapat|kapa|sonlandır)|"
+                            r"(turn off|close|stop)\s*(the\s*)?(camera|webcam|video)")
+
+    def _video_switch(self, text: str) -> bool | None:
+        if len(text.split()) > 7:
+            return None
+        low = text.casefold().replace("i̇", "i")
+        if self._VIDEO_OFF.search(low):
+            return False
+        if self._VIDEO_ON.search(low):
+            return True
+        return None
+
     def new_conversation(self):
         def reset():
             self.agent.reset()
@@ -123,6 +182,7 @@ class Orchestrator:
         self.ctx = ToolContext(cfg=cfg, bus=self.bus, audit=self.audit, confirm=self._confirm)
         self.stt = make_stt(cfg, self.lang, self.extra_langs)
         self.ctx.extra["stt"] = self.stt      # tools that transcribe audio (e.g. WhatsApp replies)
+        self.camera = None                    # vision.Camera while a video conversation is on
         self.router = AudioRouter(cfg.audio.input_device, on_level=self._on_mic_level)
         self.router.on_wake = lambda: self.trigger("wake")
         self.router.on_voice = lambda: self.trigger("voice")   # phone call: speech starts a turn
@@ -155,11 +215,17 @@ class Orchestrator:
             self.bus.notify.emit("Speech recognition", f"Whisper failed to load: {e}")
         await self._load_voice_profile()
         await self._start_remote()
+        from .scheduler import Scheduler
+        self.scheduler = Scheduler(self._run_scheduled, self.bus.notify.emit)
+        self.ctx.extra["scheduler"] = self.scheduler
+        self._scheduler_task = asyncio.create_task(self.scheduler.loop())
         self.set_state(State.IDLE)
         self.speaker.say(self.lang.t("ready"))
         await self._stop.wait()
         if self.remote:
             await self.remote.stop()
+        if self.camera is not None:
+            await asyncio.to_thread(self.camera.stop)
         self.router.stop()
         self.player.close()
 
@@ -276,10 +342,35 @@ class Orchestrator:
             from .remote.server import RemoteServer
             self.remote = RemoteServer(self, self.cfg, self.bus)
             await self.remote.start()
+            self.ctx.extra["remote"] = self.remote      # WhatsApp calls can be streamed to the phone
         except Exception as e:
             log.exception("phone call server failed to start")
             self.remote = None
             self.bus.notify.emit("Phone calls", f"Couldn't start the phone call server: {e}")
+
+    # ------------------------------------------------------------ scheduled calls and meetings
+    async def _run_scheduled(self, job: dict):
+        from .tools import whatsapp as wa
+        who = ", ".join(job["contacts"])
+        self.bus.notify.emit("Scheduled", f"Starting the {job['kind']} with {who} in 15 seconds…")
+        await asyncio.sleep(15)
+        # approved when it was scheduled: the flag is in this context only, never in tool arguments
+        ctx = dataclasses.replace(self.ctx, extra={**self.ctx.extra, "scheduled_approved": True})
+        try:
+            if job["kind"] == "meeting":
+                result = await wa.whatsapp_meeting(ctx, job["contacts"], job.get("title", ""))
+            else:
+                result = await wa.whatsapp_call(ctx, job["contacts"][0], job.get("script", ""), True,
+                                                job.get("song", ""), 0, job["contacts"][1:])
+        except Exception as e:
+            log.exception("scheduled job failed: %s", job)
+            result = f"It failed: {e}"
+        self.audit.write(tool="scheduled_" + job["kind"], args=job, decision="scheduled", result=str(result)[:300])
+        self.bus.notify.emit("Scheduled", str(result)[:240])
+        if self.state == State.IDLE:      # tell the user (in their language) unless they're busy talking
+            self.trigger("remote", prompt=f"[Automatic note, not from the user: the {job['kind']} you scheduled "
+                                          f"for {job['when']} has just run. Tell me the result in one or two "
+                                          f"sentences.] Result: {result}")
 
     # ------------------------------------------------------------ phone calls (engine loop)
     def remote_begin(self, client):
@@ -406,7 +497,11 @@ class Orchestrator:
             self.bus.response.emit("")
             self.bus.status.emit("")
             self.set_state(State.THINKING)
-            if await self._run_custom_command(text):
+            video = self._video_switch(text)
+            if video is not None:
+                await self._set_video(video, announce=True)
+                self._write_history(text, f"(video conversation {'on' if video else 'off'})")
+            elif await self._run_custom_command(text):
                 self._write_history(text, "(voice command from config.yaml)")
             else:
                 answer = await self._ask_llm(text, with_screen or self._mentions_screen(text))
@@ -462,6 +557,14 @@ class Orchestrator:
             cap = await asyncio.to_thread(screen.capture, "active_window", self.ctx.fg_hwnd, s.max_long_edge, s.jpeg_quality)
             self.ctx.last_capture = cap
             content += [cap.content_block(), {"type": "text", "text": cap.describe()}]
+        cam = self.camera
+        if cam is not None and cam.running and (self.cfg.get("camera") or {}).get("attach_frames", True):
+            from . import vision
+            frame, faces = cam.latest()
+            if frame is not None:
+                owner = (self.cfg.get("persona") or {}).get("owner_name", "")
+                content += [vision.jpeg_block(frame, int((self.cfg.get("camera") or {}).get("max_long_edge", 768))),
+                            {"type": "text", "text": "Webcam (video conversation): " + vision.describe(faces, owner)}]
         tag = f" [language: {self.lang.name}]" if self.extra_langs else ""
         content.append({"type": "text", "text": f"[{datetime.now():%A %d %B %Y, %H:%M}]{tag} {text}"})
 
@@ -548,6 +651,10 @@ class Orchestrator:
         best, score = None, 0.0
         for cmd in self.cfg.commands or []:
             for phrase in cmd.phrases:
+                # a code in the phrase ("protocol 2608") has to be said exactly, not just closely
+                code = re.sub(r"\D", "", phrase)
+                if code and re.sub(r"\D", "", said) != code:
+                    continue
                 r = difflib.SequenceMatcher(None, said, normalize(phrase)).ratio()
                 if r > score:
                     best, score = cmd, r

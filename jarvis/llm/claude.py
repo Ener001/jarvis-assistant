@@ -56,53 +56,79 @@ class ClaudeAgent:
 
     async def run_turn(self, user_content: list, ctx, cb: AgentCallbacks) -> str:
         self._maybe_expire()
+        self._turn_seq = getattr(self, "_turn_seq", 0) + 1
+        my_turn = self._turn_seq
+        self._repair_after_interrupt()   # a turn that was torn down earlier must not break this one
         self.messages.append({"role": "user", "content": user_content})
         self.last_activity = time.monotonic()
-        final_text: list[str] = []
         try:
-            for _ in range(MAX_TOOL_ROUNDS):
-                response = await self._stream_once(cb)
-                self.messages.append({"role": "assistant", "content": response.content})
-                final_text += [b.text for b in response.content if b.type == "text"]
-
-                if response.stop_reason == "refusal":
-                    raise RefusedError(getattr(response, "stop_details", None))
-                tool_uses = [b for b in response.content if b.type == "tool_use"]
-                if response.stop_reason == "max_tokens" and tool_uses:
-                    # a truncated tool input parses as a partial object - never run it
-                    self.messages.append({"role": "user", "content": [
-                        {"type": "tool_result", "tool_use_id": b.id, "is_error": True,
-                         "content": "Output was cut off at max_tokens; tool not run."} for b in tool_uses]})
-                    continue
-                if not tool_uses:
-                    return "".join(final_text)
-
-                results = []
-                for block in tool_uses:   # sequential: confirmations must not overlap
-                    args = block.input if isinstance(block.input, dict) else {}
-                    cb.on_tool_start(block.name, args)
-                    content, is_error = await self.registry.execute(block.name, block.input, ctx)
-                    cb.on_tool_end(block.name, is_error)
-                    if not isinstance(content, (str, list)):
-                        content = json.dumps(content, default=str)
-                    results.append({"type": "tool_result", "tool_use_id": block.id,
-                                    "content": content, "is_error": is_error})
-                self.messages.append({"role": "user", "content": results})
-            return "".join(final_text) + " (I stopped after too many steps.)"
-        except asyncio.CancelledError:
-            self._repair_after_interrupt()
+            try:
+                return await self._turn_loop(ctx, cb, my_turn)
+            except anthropic.BadRequestError as e:
+                # A history the API no longer accepts (an unanswered tool call, a thinking block whose
+                # prefix changed) would fail every turn from now on: start over with just this message.
+                msg = str(e).lower()
+                if len(self.messages) <= 1 or not any(k in msg for k in ("tool_use", "tool_result", "thinking",
+                                                                         "signature", "roles must alternate")):
+                    raise
+                log.warning("conversation history was rejected (%s); starting a fresh conversation", e)
+                self.messages = [{"role": "user", "content": user_content}]
+                return await self._turn_loop(ctx, cb, my_turn)
+        except (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt):
+            # interrupted, or the task was dropped (e.g. the phone hung up mid-tool): every tool_use
+            # still needs its tool_result. Only if no newer turn has started: never write into another
+            # turn's exchange (that would put content before its thinking blocks)
+            if self._turn_seq == my_turn:
+                self._repair_after_interrupt()
             raise
         except (anthropic.AuthenticationError, AuthError) as e:
             self.reset()   # nothing was answered; don't leave a dangling user turn
             raise e if isinstance(e, AuthError) else AuthError(str(e)) from e
         except anthropic.APIError:
-            self._repair_after_interrupt()   # keep roles alternating for the next turn
+            if self._turn_seq == my_turn:
+                self._repair_after_interrupt()   # keep roles alternating for the next turn
             raise
         except RefusedError:
             self.reset()   # don't carry a declined exchange into the next request
             raise
         finally:
             self.last_activity = time.monotonic()
+
+    async def _turn_loop(self, ctx, cb: AgentCallbacks, my_turn: int) -> str:
+        final_text: list[str] = []
+        for _ in range(MAX_TOOL_ROUNDS):
+            response = await self._stream_once(cb)
+            if self._turn_seq != my_turn:      # a newer turn took over while this one was waiting
+                raise asyncio.CancelledError()
+            self.messages.append({"role": "assistant", "content": response.content})
+            final_text += [b.text for b in response.content if b.type == "text"]
+
+            if response.stop_reason == "refusal":
+                raise RefusedError(getattr(response, "stop_details", None))
+            tool_uses = [b for b in response.content if b.type == "tool_use"]
+            if response.stop_reason == "max_tokens" and tool_uses:
+                # a truncated tool input parses as a partial object - never run it
+                self.messages.append({"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": b.id, "is_error": True,
+                     "content": "Output was cut off at max_tokens; tool not run."} for b in tool_uses]})
+                continue
+            if not tool_uses:
+                return "".join(final_text)
+
+            results = []
+            for block in tool_uses:   # sequential: confirmations must not overlap
+                args = block.input if isinstance(block.input, dict) else {}
+                cb.on_tool_start(block.name, args)
+                content, is_error = await self.registry.execute(block.name, block.input, ctx)
+                cb.on_tool_end(block.name, is_error)
+                if not isinstance(content, (str, list)):
+                    content = json.dumps(content, default=str)
+                results.append({"type": "tool_result", "tool_use_id": block.id,
+                                "content": content, "is_error": is_error})
+            if self._turn_seq != my_turn:
+                raise asyncio.CancelledError()
+            self.messages.append({"role": "user", "content": results})
+        return "".join(final_text) + " (I stopped after too many steps.)"
 
     async def _stream_once(self, cb: AgentCallbacks):
         try:

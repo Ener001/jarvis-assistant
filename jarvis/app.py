@@ -131,6 +131,29 @@ def main():
                          creationflags=subprocess.CREATE_NEW_CONSOLE)
     menu.addAction(QAction("Train my voice…", menu, triggered=train_voice))
 
+    def train_face():
+        import subprocess
+        from pathlib import Path
+        exe = Path(sys.executable)
+        console_python = exe.with_name("python.exe") if exe.name.lower() == "pythonw.exe" else exe
+        subprocess.Popen([str(console_python), "-m", "jarvis.face_enroll"], cwd=str(ROOT_DIR),
+                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+    menu.addAction(QAction("Train my face…", menu, triggered=train_face))
+
+    # --- video conversation (webcam): tray toggle, voice ("görüntülü konuşalım"), preview window
+    from .ui.video import VideoWindow
+    video_win = VideoWindow(orch, (cfg.get("persona") or {}).get("owner_name", ""))
+    video_action = QAction("Video conversation (camera)", menu, checkable=True, checked=False)
+    video_action.toggled.connect(orch.set_video)
+
+    def on_video(on: bool):
+        video_win.set_on(on)
+        video_action.blockSignals(True)
+        video_action.setChecked(on)
+        video_action.blockSignals(False)
+    bus.video_changed.connect(on_video)
+    menu.addAction(video_action)
+
     def connect_phone():
         from .ui.phone_dialog import PhoneDialog
         dlg = PhoneDialog(orch, int((cfg.get("remote") or {}).get("port", 18765)))

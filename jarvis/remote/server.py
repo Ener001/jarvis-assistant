@@ -70,6 +70,8 @@ class RemoteServer:
         self.port = int(cfg.remote.get("port", 18765))
         self.token = get_token()
         self.client: Client | None = None
+        # stream Jarvis's WhatsApp calls to the phone (phone button "Hear calls"; default from config)
+        self.listen_calls = bool((cfg.get("whatsapp") or {}).get("listen_on_phone", True))
         self._runner: web.AppRunner | None = None
         self._connect_bus()
 
@@ -150,6 +152,7 @@ class RemoteServer:
         sender = asyncio.create_task(client.sender())
         log.info("phone connected")
         client.send_event(type="hello", name=self.cfg.assistant_name, state=self.orch.state.value)
+        client.send_event(type="listen_calls", on=self.listen_calls)
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
@@ -187,6 +190,10 @@ class RemoteServer:
                 o._on_trigger("hotkey", None, False)
         elif t == "text" and str(m.get("text", "")).strip():
             o._on_trigger("remote", str(m["text"]).strip()[:4000], bool(m.get("with_screen", False)))
+        elif t == "listen_calls":
+            self.listen_calls = bool(m.get("on"))
+            log.info("hear WhatsApp calls on the phone: %s", self.listen_calls)
+            client.send_event(type="listen_calls", on=self.listen_calls, changed=bool(m.get("user")))
         elif t == "confirm":
             o._resolve_confirm(bool(m.get("ok")))
         elif t == "ping":

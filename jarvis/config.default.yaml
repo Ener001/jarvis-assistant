@@ -100,6 +100,8 @@ whatsapp:
   audio_device: "CABLE Input"     # Jarvis speaks into this device
   whatsapp_microphone: "CABLE Output"  # what Jarvis selects as WhatsApp's microphone during its calls
   ring_timeout_s: 45
+  listen_on_phone: true           # on a phone call with Jarvis, hear its WhatsApp calls too (phone button "Hear calls")
+  song_max_s: 300                 # longest song Jarvis plays into a call (seconds)
   reply_max_s: 25                 # listen this long at most for their answer
   contacts: {}                    # optional nicknames -> WhatsApp chat name or phone, e.g. {annem: "Anne", babam: "+905551112233"}
 
@@ -119,6 +121,15 @@ safety:
   extra_blocked_patterns: []      # regexes, matched case-insensitively against PowerShell commands
   audit_log: true
 
+# Video conversation on the PC: say "görüntülü konuşalım" / "turn on the camera" (or tray menu). Jarvis then
+# sees you through the webcam and recognizes you. Teach it your face: tray -> "Train my face…"
+# (python -m jarvis.face_enroll). The face profile stays on this PC.
+camera:
+  index: 0                        # which webcam (0 = the first one)
+  attach_frames: true             # send a webcam frame with each question while the camera is on
+  max_long_edge: 768
+  owner_threshold: null           # face match threshold (0..1); null = the value saved at enrollment (0.40)
+
 # Voice commands handled locally (no LLM round-trip). Matched fuzzily against what you say.
 # action.type: open_app | open_url | powershell | keys | prompt   (open_app target: one app, a list, or a full .exe path)
 commands:
@@ -132,3 +143,7 @@ commands:
     action: {type: keys, keys: [playpause]}
   - phrases: ["what's on my screen", "explain my screen", "solve this"]
     action: {type: prompt, with_screen: true, prompt: "Look at my screen. Explain what's there and solve it step by step."}
+  # A code word: digits in a phrase must be heard exactly ("protocol 2608" won't fire on "2609").
+  # - phrases: ["protocol 2608", "protokol 2608"]
+  #   say: "Shutting down in ten seconds."
+  #   action: {type: powershell, command: "shutdown.exe /s /t 10"}
