@@ -641,16 +641,24 @@ class Orchestrator:
     def _on_trigger(self, source: str, prompt: str | None, with_screen: bool):
         if self.state == State.LOADING:
             return
+        hotkey_stop = source not in ("wake", "voice", "call") and prompt is None
         if self.state == State.LISTENING and prompt is None:
-            if source not in ("wake", "voice", "call"):
-                self.router.finish_recording()   # hotkey while listening = "I'm done talking"
+            if hotkey_stop:
+                if getattr(self, "_follow_up_listen", False):
+                    self._stop_now()             # just answered and waiting for more: the hotkey closes it
+                else:
+                    self.router.finish_recording()   # hotkey while listening = "I'm done talking"
             return
         if self.state in (State.THINKING, State.SPEAKING, State.CONFIRM):
             if source == "voice":
                 return                           # echo of our own voice on the phone, not a new turn
+            if hotkey_stop:
+                self._stop_now()                 # hotkey while busy = stop talking and close, right away
+                return
             self._interrupt()
-            if source != "wake" and prompt is None:
-                return                           # hotkey while busy = stop
+        elif self.state == State.IDLE and hotkey_stop and (self.player.busy or self.speaker._pending):
+            self._stop_now()                     # an announcement is being read out: just stop it
+            return
         self.bus.clear_annotations.emit()
         self.bus.show_window.emit()
         self.ctx.fg_hwnd = screen.foreground_window()
@@ -665,6 +673,16 @@ class Orchestrator:
         self._interrupt()
         log.info("phone: user talked over Jarvis, listening")
         self._task = asyncio.create_task(self._interaction(None, False, chime=False))
+
+    def _stop_now(self):
+        """Stop speaking at once and end the conversation turn (no follow-up listening)."""
+        if self.state == State.CONFIRM:
+            self._resolve_confirm(False)
+        self._interrupt()
+        self._notes.clear()                      # don't start reading queued notes right after
+        self.bus.status.emit("")
+        self.set_state(State.IDLE)
+        log.info("stopped by hotkey")
 
     def _interrupt(self):
         if self._task and not self._task.done():
@@ -690,8 +708,12 @@ class Orchestrator:
                     return
                 chime = False                        # we just spoke; go straight to listening
             if text is None:
-                audio = await self._listen(self._follow_up_s() if follow_up else self.cfg.audio.no_speech_timeout_s,
-                                           chime=chime and not follow_up)
+                self._follow_up_listen = follow_up
+                try:
+                    audio = await self._listen(self._follow_up_s() if follow_up else self.cfg.audio.no_speech_timeout_s,
+                                               chime=chime and not follow_up)
+                finally:
+                    self._follow_up_listen = False
                 if audio is None:
                     return
                 self.set_state(State.THINKING)
