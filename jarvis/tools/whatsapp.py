@@ -526,30 +526,121 @@ def _output_device(name: str) -> int:
     return best
 
 
-def _play_into_call(pcm_in: np.ndarray, device: int, src_rate: int = 24000, call_window=None) -> bool:
-    """Play mono int16 audio into the call. With `call_window`, stops early (returns False) if the call ends."""
+def _play_into_call(pcm_in: np.ndarray, device: int, src_rate: int = 24000, call_window=None,
+                    stop: threading.Event | None = None) -> bool:
+    """Play mono int16 audio into the call. With `call_window`, stops early (returns False) if the call ends;
+    with `stop`, stops as soon as it's set (the other side interrupted)."""
     import sounddevice as sd
     rate = int(sd.query_devices(device)["default_samplerate"]) or 48000
     pcm = pcm_in
     if src_rate != rate:
         x = np.arange(0, len(pcm_in), src_rate / rate)
         pcm = np.interp(x, np.arange(len(pcm_in)), pcm_in.astype(np.float32)).astype(np.int16)
-    if call_window is None:
+    if call_window is None and stop is None:
         sd.play(pcm, rate, device=device, blocking=True)
         return True
     sd.play(pcm, rate, device=device)
     end = time.time() + len(pcm) / rate + 1.0
+    next_check = time.time() + 0.5
     try:
         while time.time() < end:
-            time.sleep(0.5)
-            if RELAY.hangup or not _call_alive(call_window, tries=2):
-                log.info("whatsapp call ended during playback")
-                return False
+            time.sleep(0.05)
+            if stop is not None and stop.is_set():
+                return True                          # interrupted: the caller handles it
+            if time.time() >= next_check:
+                next_check = time.time() + 0.5
+                if RELAY.hangup or (call_window is not None and not _call_alive(call_window, tries=2)):
+                    log.info("whatsapp call ended during playback")
+                    return False
             if not sd.get_stream().active:
                 break
         return True
     finally:
         sd.stop()
+
+
+class _Ears:
+    """Listens to the other side while Jarvis is talking in the call. When they say "Hey Jarvis" (wake word),
+    or talk over Jarvis for a while, `hit` is set so playback stops, and it keeps recording until they pause;
+    `audio()` then returns what they said, including the moments just before."""
+    FRAME = 1280                                     # 80 ms at 16 kHz (openWakeWord's frame size)
+
+    def __init__(self, detector=None, talk_over_s: float = 1.6, quiet_s: float = 1.2, max_s: float = 25.0):
+        self.det, self.talk_over_s, self.quiet_s, self.max_s = detector, talk_over_s, quiet_s, max_s
+        self.hit, self._done, self._stop = threading.Event(), threading.Event(), threading.Event()
+        self.reason, self._audio = "", np.zeros(0, np.int16)
+
+    def start(self):
+        if self.det is not None:
+            try:
+                self.det.reset()
+            except Exception:
+                pass
+        threading.Thread(target=self._run, name="wa-ears", daemon=True).start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+
+    def audio(self, timeout: float = 30.0) -> np.ndarray:
+        self._done.wait(timeout)
+        return self._audio
+
+    def _run(self):
+        import collections
+        try:
+            import soundcard as sc                   # own thread: see _record_reply
+            mic = sc.get_microphone(sc.default_speaker().name, include_loopback=True)
+            before = collections.deque(maxlen=30)    # ~2.4 s before the trigger
+            got, loud_run, quiet, t_hit = [], 0, 0.0, 0.0
+            with mic.recorder(samplerate=16000, channels=1) as rec:
+                while not (self._stop.is_set() and not self.hit.is_set()):
+                    f = rec.record(numframes=self.FRAME)[:, 0]
+                    pcm = (np.clip(f, -1, 1) * 32767).astype(np.int16)
+                    loud = float(np.sqrt(np.mean(f ** 2))) > 0.012
+                    if not self.hit.is_set():
+                        before.append(pcm)
+                        loud_run = loud_run + 1 if loud else max(0, loud_run - 2)
+                        wake = False
+                        if self.det is not None:
+                            try:
+                                wake = self.det.process(pcm)
+                            except Exception:
+                                self.det = None
+                        if wake or loud_run * 0.08 >= self.talk_over_s:
+                            self.reason = "wake word" if wake else "talking over"
+                            got, t_hit = list(before), time.time()
+                            self.hit.set()
+                            log.info("whatsapp call: they interrupted Jarvis (%s)", self.reason)
+                        continue
+                    got.append(pcm)
+                    quiet = 0.0 if loud else quiet + 0.08
+                    if quiet >= self.quiet_s or time.time() - t_hit > self.max_s:
+                        break
+            if got:
+                self._audio = np.concatenate(got)
+        except Exception:
+            log.warning("listening during playback failed", exc_info=True)
+        finally:
+            self._done.set()
+
+
+_CALL_WAKE = None
+
+
+def _call_wake_detector(cfg):
+    """A separate "Hey Jarvis" detector for the other side of calls (the router's own one is busy with the PC mic)."""
+    global _CALL_WAKE
+    if _CALL_WAKE is None:
+        try:
+            from ..speech.wake import OpenWakeWordDetector
+            ww = cfg.get("wake_word") or {}
+            _CALL_WAKE = OpenWakeWordDetector(list(ww.get("models") or ["hey_jarvis"]),
+                                              float(ww.get("threshold", 0.5)))
+        except Exception:
+            log.warning("no wake word detector for calls; only talking over Jarvis interrupts it", exc_info=True)
+            _CALL_WAKE = False
+    return _CALL_WAKE or None
 
 
 def _default_speaker_name() -> str:
@@ -693,6 +784,7 @@ class CallRelay:
         self.active, self.name, self.talk, self.source = False, "", False, ""
         self.takeover = self.hangup = False
         self._buf = np.zeros(0, np.int16)
+        self._heard = False
         self._out = self._pcmic = None
         self._rate = 48000
 
@@ -745,6 +837,7 @@ class CallRelay:
         with self._lock:
             self.talk, self.source = bool(on), (source if on else "")
             self._buf = np.zeros(0, np.int16)
+            self._heard = False
         self._pc_mic(on and source == "pc")          # outside the lock (see end)
         log.info("whatsapp call: user %s (%s)", "talks too" if on else "stopped talking", source)
         self._notify()
@@ -766,6 +859,9 @@ class CallRelay:
         """The user's voice (int16 mono)."""
         if not (self.active and self.talk) or not pcm.size:
             return
+        if not self._heard:
+            self._heard = True
+            log.info("whatsapp call: the user's voice (%s) is reaching the call", self.source)
         if rate != self._rate:
             x = np.arange(0, len(pcm), rate / self._rate)
             pcm = np.interp(x, np.arange(len(pcm)), pcm.astype(np.float32)).astype(np.int16)
@@ -1026,12 +1122,19 @@ async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, s
     stt = ctx.extra.get("stt")
     deadline = time.time() + 60 * float(conv.get("max_minutes", 8))
     silent, they_hung_up = 0, False
+    detector = await asyncio.to_thread(_call_wake_detector, ctx.cfg) \
+        if conv.get("interrupt_on_wake", True) else None
+    talk_over_s = float(conv.get("interrupt_after_s", 1.6) or 0) or 1e9
+    pending, direct = None, False                      # what they said while interrupting Jarvis
     for _ in range(int(conv.get("max_turns", 14))):
         if RELAY.takeover or RELAY.hangup:
             break
         status(f"Listening to {shown}…")
-        audio = await asyncio.to_thread(_record_reply, float(wcfg.get("reply_max_s", 25)), 9.0,
-                                        float(conv.get("pause_s", 1.2)))
+        if pending is not None:
+            audio, pending = pending, None
+        else:
+            audio = await asyncio.to_thread(_record_reply, float(wcfg.get("reply_max_s", 25)), 9.0,
+                                            float(conv.get("pause_s", 1.2)))
         if not await asyncio.to_thread(_call_alive, cw):
             they_hung_up = True
             break
@@ -1045,7 +1148,7 @@ async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, s
         if time.time() > deadline:
             text += " (Note: the call has gone on long. Wrap up and say goodbye now.)"
         names = ("jarvis", "carvis", "cervis", "jervis", ctx.cfg.assistant_name.lower())
-        if text and any(n in text.lower() for n in names):
+        if text and (direct or any(n in text.lower() for n in names)):
             text = f"[{shown} is talking to you directly]: {text}"
             log.info("whatsapp call - %s addressed Jarvis directly", shown)
         chat.heard(text)
@@ -1060,7 +1163,19 @@ async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, s
         if RELAY.takeover or RELAY.hangup:
             break
         status(f"Talking to {shown}…")
-        await asyncio.to_thread(_play_into_call, pcm, device)
+        ears = _Ears(detector, talk_over_s, float(conv.get("pause_s", 1.2)),
+                     float(wcfg.get("reply_max_s", 25))).start()
+        await asyncio.to_thread(_play_into_call, pcm, device, 24000, None, ears.hit)
+        direct = False
+        if ears.hit.is_set():                          # they cut in: stop talking and hear them out
+            if monitor is not None:
+                monitor.clear()
+            chat.turns[-1] = ("you", line + " [they interrupted you here]")
+            status(f"Listening to {shown}…")
+            pending = await asyncio.to_thread(ears.audio)
+            direct = ears.reason == "wake word"
+            continue                                   # answer what they said, even after a goodbye
+        ears.stop()
         if end:
             await asyncio.sleep(1.0)
             break

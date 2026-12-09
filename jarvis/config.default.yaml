@@ -109,6 +109,8 @@ whatsapp:
     max_turns: 14
     max_minutes: 8                # then it wraps up politely
     pause_s: 1.2                  # how long they must pause before Jarvis answers
+    interrupt_on_wake: true       # they say "Hey Jarvis" while Jarvis talks: it stops and listens
+    interrupt_after_s: 1.6        # they talk over Jarvis this long: it stops and listens (0 = never)
   reply_max_s: 25                 # listen this long at most for their answer
   contacts: {}                    # optional nicknames -> WhatsApp chat name or phone, e.g. {annem: "Anne", babam: "+905551112233"}
 

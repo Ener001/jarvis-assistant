@@ -75,6 +75,8 @@ function updateButtons() {
   const mine = wa.talk && wa.source === "phone";
   $("waTalk").textContent = mine ? "🎙 Talking (tap to stop)" : (wa.talk ? "🎙 Talking from PC" : "🎙 Talk too");
   $("waTalk").classList.toggle("on", mine);
+  // while you talk in the call, the call's sound on this phone is turned down so it doesn't echo back in
+  if (outGain) outGain.gain.value = mine ? (speaker ? 0.3 : 0.6) : 1;
   $("waTake").disabled = wa.takeover;
   $("waTake").textContent = wa.takeover ? "✋ It's your call" : "✋ Take over";
   $("mute").textContent = muted ? "Unmute" : "Mute";
@@ -116,6 +118,8 @@ function onEvent(ev) {
     case "stop_audio": stopPlayback(); break;
     case "wa_call":
       if (ev.active && !wa.active) toast(`Jarvis is calling ${ev.name} — you can join in or take over below`, 5000);
+      if (ev.talk && ev.source === "phone" && !(wa.talk && wa.source === "phone") && speaker)
+        toast("You're in the call. Headphones or the earpiece (📞) avoid an echo.", 4000);
       wa = ev; updateButtons(); break;
     case "listen_calls":
       listen = ev.on ? "1" : "0"; updateButtons();
@@ -139,17 +143,18 @@ async function startCall() {
     micNode.port.onmessage = (e) => {
       if (!inCall || muted || !ws || ws.readyState !== 1) return;
       const relay = wa.active && wa.talk && wa.source === "phone";   // our mic goes into the WhatsApp call
+      if (relay) { pre = []; ws.send(e.data); return; }               // talking in the call: always send (playback is turned down)
       if (ctx.currentTime < nextTime + echoTail) {                    // something is playing on this phone
         // only a voice clearly louder than the playback (its echo) counts as you talking
         const v = frameRms(e.data), echo = rms(outAnalyser);
-        const loud = v > (speaker ? Math.max(0.05, echo * 1.8) : Math.max(0.02, echo * 0.6));
+        const loud = v > (speaker ? Math.max(0.04, echo * 1.4) : Math.max(0.02, echo * 0.6));
         loudRun = loud ? loudRun + 1 : 0;
         if (!relay && barge && state === "speaking" && loudRun >= 3) {   // ~240 ms of you: stop Jarvis, listen
           loudRun = 0; stopPlayback(); send({ type: "barge_in" });
           for (const f of pre) ws.send(f);
           pre = []; ws.send(e.data); return;
         }
-        if (speaker && !(relay && loud)) {                            // don't send our own echo
+        if (speaker) {                                                // don't send our own echo
           pre.push(e.data); if (pre.length > 6) pre.shift();
           return;
         }
