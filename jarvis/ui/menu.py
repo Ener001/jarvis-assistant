@@ -139,6 +139,8 @@ class JarvisMenu(QMenu):
         color, rgb, dot, bg = ACCENTS.get(name, ACCENTS["jarvis"])
         _accent["color"], _accent["dot"] = color, ("#ffffff" if name == "private" else dot)
         self.setStyleSheet(_style(rgb, bg))
+        for sub in getattr(self, "_subs", []):
+            sub.setStyleSheet(self.styleSheet())
         self._name.setStyleSheet(f"color:{color}; font: 600 13pt 'Segoe UI Variable Display'; letter-spacing: 3px;")
         self._dot_color = dot
         if self._status.text():
@@ -167,6 +169,19 @@ class JarvisMenu(QMenu):
         self.addAction(wa)
         return wa
 
+    def submenu(self, title: str, glyph: str = "", tip: str = "") -> QMenu:
+        """A styled sub-menu (opens on hover/click). Checked choices in it show "●"."""
+        sub = _SubMenu(self.styleSheet())
+        self._subs = getattr(self, "_subs", [])
+        self._subs.append(sub)
+        act = sub.menuAction()
+        act.setText(title)
+        act.setIcon(glyph_icon(G.get(glyph, glyph)))
+        if tip:
+            act.setToolTip(tip)
+        self.addAction(act)
+        return sub
+
     def item(self, action, glyph: str, hint: str = "", tip: str = ""):
         """Add an existing QAction with an icon; checkable ones get a lit / dim toggle icon."""
         text = action.text().split("\t")[0].split(" (")[0]
@@ -185,3 +200,28 @@ class JarvisMenu(QMenu):
             action.setIcon(glyph_icon(code))
         self.addAction(action)
         return action
+
+
+class _SubMenu(QMenu):
+    """Sub-menu with the same dark-glass look; checked choices are marked with a dot."""
+
+    def __init__(self, style: str):
+        super().__init__()
+        self.setWindowFlags(self.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setStyleSheet(style)
+        self.setMinimumWidth(220)
+        self.aboutToShow.connect(self._refresh)
+
+    def addAction(self, action):
+        action.setProperty("jarvis_label", action.property("jarvis_label") or action.text())
+        super().addAction(action)
+        if action.isCheckable():
+            action.toggled.connect(lambda _on: self._refresh())
+        self._refresh()
+        return action
+
+    def _refresh(self):
+        for a in self.actions():
+            label = a.property("jarvis_label") or a.text()
+            a.setText(f"{label}\t●" if a.isCheckable() and a.isChecked() else label)

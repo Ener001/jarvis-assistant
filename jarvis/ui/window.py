@@ -176,16 +176,28 @@ class JarvisWindow(QWidget):
     def toggle_visible(self):
         self.fade_out() if self.isVisible() else self.reveal()
 
+    def set_position(self, pos: str):
+        """bottom-right | bottom-center | bottom-left | center | top-right | top-left (from the menu)."""
+        self.position = pos
+        self._user_moved = False
+        self._reposition()
+
     def _reposition(self):
         self.adjustSize()
         if self._user_moved:
             return
         geo = (QGuiApplication.screenAt(self.pos()) or QGuiApplication.primaryScreen()).availableGeometry()
-        pos = self.cfg.ui.position
+        pos = getattr(self, "position", None) or self.cfg.ui.position
         if pos == "center":
             x, y = geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2
         elif pos == "top-right":
             x, y = geo.right() - self.width() - 16, geo.top() + 16
+        elif pos == "top-left":
+            x, y = geo.left() + 16, geo.top() + 16
+        elif pos == "bottom-right":
+            x, y = geo.right() - self.width() - 16, geo.bottom() - self.height() - 16
+        elif pos == "bottom-left":
+            x, y = geo.left() + 16, geo.bottom() - self.height() - 16
         else:  # bottom-center
             x, y = geo.center().x() - self.width() // 2, geo.bottom() - self.height() - 16
         self.move(x, y)

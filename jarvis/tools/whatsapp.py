@@ -15,6 +15,7 @@ message can't be taken back.
 from __future__ import annotations
 
 import asyncio
+import collections
 import difflib
 import logging
 import os
@@ -26,6 +27,7 @@ import time
 import numpy as np
 
 from ..i18n import guess_language, load_language, normalize
+from ..speech.voice_wake import find_name
 from . import ToolError, registry
 
 log = logging.getLogger(__name__)
@@ -714,16 +716,55 @@ def _play_into_call(pcm_in: np.ndarray, device: int, src_rate: int = 24000, call
         sd.stop()
 
 
+class _Cutter:
+    """Cuts a stream of 80 ms frames into short speech bursts (for the name check)."""
+
+    def __init__(self, submit):
+        self.submit, self.burst, self.quiet = submit, [], 0
+        self.prev = collections.deque(maxlen=3)
+
+    def push(self, pcm: np.ndarray, loud: bool):
+        if loud:
+            if not self.burst:
+                self.burst = list(self.prev)             # a little lead-in
+            self.burst.append(pcm)
+            self.quiet = 0
+        elif self.burst:
+            self.burst.append(pcm)
+            self.quiet += 1
+            if self.quiet >= 4:                          # 0.32 s pause: the burst is over
+                n = len(self.burst) - self.quiet
+                if 3 <= n <= 40:                         # 0.25 – 3.2 s: could be "Hey Kav"
+                    self.submit(np.concatenate(self.burst))
+                self.burst, self.quiet = [], 0
+        if len(self.burst) > 45:
+            self.burst, self.quiet = [], 0
+        self.prev.append(pcm)
+
+
+def _loud(pcm: np.ndarray) -> bool:
+    return float(np.sqrt(np.mean((pcm.astype(np.float32) / 32768.0) ** 2))) > 0.012
+
+
 class _Ears:
-    """Listens to the other side while Jarvis is talking in the call. When they say "Hey Jarvis" (wake word),
-    or talk over Jarvis for a while, `hit` is set so playback stops, and it keeps recording until they pause;
-    `audio()` then returns what they said, including the moments just before."""
+    """Listens while Jarvis is talking in the call, to the other side (the PC's speaker loopback) and to the
+    user's own voice when they talk in the call from the phone or the PC (RELAY.tap). When someone says
+    "Hey <name>" (or "Hey Jarvis", or the other side talks over Jarvis for a while), `hit` is set so playback
+    stops; it keeps recording that person until they pause, and `audio()` returns what they said, including
+    the moments just before. `who` is "them" or "user"."""
     FRAME = 1280                                     # 80 ms at 16 kHz (openWakeWord's frame size)
 
-    def __init__(self, detector=None, talk_over_s: float = 1.6, quiet_s: float = 1.2, max_s: float = 25.0):
+    def __init__(self, detector=None, talk_over_s: float = 1.6, quiet_s: float = 1.2, max_s: float = 25.0,
+                 name_ear=None):
         self.det, self.talk_over_s, self.quiet_s, self.max_s = detector, talk_over_s, quiet_s, max_s
+        self.name_ear = name_ear                     # hears the assistant's name ("Hey Kav") in short bursts
         self.hit, self._done, self._stop = threading.Event(), threading.Event(), threading.Event()
-        self.reason, self._audio = "", np.zeros(0, np.int16)
+        self._named = ""                             # set by the name check: "them" / "user"
+        self._bursts: queue.Queue = queue.Queue(maxsize=3)
+        self._user_q: queue.Queue = queue.Queue(maxsize=200)
+        self.reason, self.who, self._audio = "", "them", np.zeros(0, np.int16)
+        self._meanwhile: list = []                   # the other side while Kav talks (no interruption)
+        self._meanwhile_loud = 0
 
     def start(self):
         if self.det is not None:
@@ -731,52 +772,144 @@ class _Ears:
                 self.det.reset()
             except Exception:
                 pass
+        if self.name_ear is not None:
+            RELAY.tap = self._user_audio
+            threading.Thread(target=self._check_names, name="wa-ears-name", daemon=True).start()
         threading.Thread(target=self._run, name="wa-ears", daemon=True).start()
         return self
 
     def stop(self):
         self._stop.set()
+        self._untap()
+        try:
+            self._bursts.put_nowait(None)
+        except queue.Full:
+            pass
 
     def audio(self, timeout: float = 30.0) -> np.ndarray:
         self._done.wait(timeout)
         return self._audio
 
+    def meanwhile(self, timeout: float = 3.0) -> np.ndarray:
+        """What the other side said while Kav was talking, when it didn't interrupt (after stop())."""
+        self._done.wait(timeout)
+        if self._meanwhile_loud < 6:                 # under ~0.5 s of speech: just noise or "hı hı"
+            return np.zeros(0, np.int16)
+        return np.concatenate(self._meanwhile)
+
+    def _untap(self):
+        if RELAY.tap == self._user_audio:
+            RELAY.tap = None
+
+    def _user_audio(self, pcm: np.ndarray, rate: int):
+        """The user's voice on its way into the call (relay thread): just queue it."""
+        try:
+            self._user_q.put_nowait((pcm, rate))
+        except queue.Full:
+            pass
+
+    def _submit(self, who):
+        def put(audio):
+            try:
+                self._bursts.put_nowait((who, audio))
+            except queue.Full:
+                pass
+        return put
+
+    def _check_names(self):
+        """Transcribe each short burst said while Kav talks; "Hey <name>" in it counts as the wake word."""
+        while not self._stop.is_set() and not self.hit.is_set():
+            item = self._bursts.get()
+            if item is None:
+                return
+            who, burst = item
+            try:
+                if self.name_ear.heard_name(burst):
+                    self._named = who
+                    return
+            except Exception:
+                log.warning("name check during a call failed", exc_info=True)
+                return
+
+    def _user_frames(self, carry: np.ndarray) -> tuple[list, np.ndarray]:
+        """Drain the user's queued voice, resampled to 16 kHz, as whole 80 ms frames."""
+        parts = [carry]
+        while True:
+            try:
+                pcm, rate = self._user_q.get_nowait()
+            except queue.Empty:
+                break
+            if rate != 16000:
+                x = np.arange(0, len(pcm), rate / 16000)
+                pcm = np.interp(x, np.arange(len(pcm)), pcm.astype(np.float32)).astype(np.int16)
+            parts.append(pcm.astype(np.int16))
+        buf = np.concatenate(parts)
+        n = len(buf) // self.FRAME
+        frames = [buf[i * self.FRAME:(i + 1) * self.FRAME] for i in range(n)]
+        return frames, buf[n * self.FRAME:]
+
     def _run(self):
-        import collections
         try:
             import soundcard as sc                   # own thread: see _record_reply
             mic = sc.get_microphone(sc.default_speaker().name, include_loopback=True)
-            before = collections.deque(maxlen=30)    # ~2.4 s before the trigger
-            got, loud_run, quiet, t_hit = [], 0, 0.0, 0.0
+            before = collections.deque(maxlen=40)    # ~3.2 s before the trigger (them)
+            ubefore = collections.deque(maxlen=40)   # the same for the user
+            got, loud_run, quiet, t_hit, spoke_after = [], 0, 0.0, 0.0, True
+            cut_them, cut_user = _Cutter(self._submit("them")), _Cutter(self._submit("user"))
+            carry = np.zeros(0, np.int16)
             with mic.recorder(samplerate=16000, channels=1) as rec:
                 while not (self._stop.is_set() and not self.hit.is_set()):
                     f = rec.record(numframes=self.FRAME)[:, 0]
                     pcm = (np.clip(f, -1, 1) * 32767).astype(np.int16)
-                    loud = float(np.sqrt(np.mean(f ** 2))) > 0.012
+                    ufr, carry = self._user_frames(carry)
                     if not self.hit.is_set():
+                        loud = _loud(pcm)
                         before.append(pcm)
+                        if len(self._meanwhile) < 500:   # 40 s at most
+                            self._meanwhile.append(pcm)
+                            self._meanwhile_loud += loud
+                        ubefore.extend(ufr)
                         loud_run = loud_run + 1 if loud else max(0, loud_run - 2)
+                        if self.name_ear is not None:
+                            cut_them.push(pcm, loud)
+                            for u in ufr:
+                                cut_user.push(u, _loud(u))
                         wake = False
                         if self.det is not None:
                             try:
                                 wake = self.det.process(pcm)
                             except Exception:
                                 self.det = None
-                        if wake or loud_run * 0.08 >= self.talk_over_s:
-                            self.reason = "wake word" if wake else "talking over"
-                            got, t_hit = list(before), time.time()
+                        named = self._named
+                        if wake or named or loud_run * 0.08 >= self.talk_over_s:
+                            self.reason = "wake word" if (wake or named) else "talking over"
+                            self.who = named or "them"
+                            got = list(ubefore if self.who == "user" else before)
+                            t_hit, spoke_after = time.time(), not named   # "Hey Kav" … then the request
                             self.hit.set()
-                            log.info("whatsapp call: they interrupted Jarvis (%s)", self.reason)
+                            if self.who == "them":
+                                self._untap()
+                            log.info("whatsapp call: %s interrupted Jarvis (%s)",
+                                     "the user" if self.who == "user" else "they", "name" if named else self.reason)
                         continue
-                    got.append(pcm)
-                    quiet = 0.0 if loud else quiet + 0.08
-                    if quiet >= self.quiet_s or time.time() - t_hit > self.max_s:
+                    frames = ufr if self.who == "user" else [pcm]
+                    for fr in frames:
+                        got.append(fr)
+                        loud = _loud(fr)
+                        if not spoke_after:                      # wait (up to 3 s) for the request itself
+                            spoke_after = loud
+                            continue
+                        quiet = 0.0 if loud else quiet + 0.08
+                    if not spoke_after and time.time() - t_hit > 3.0:
+                        break
+                    if (spoke_after and quiet >= self.quiet_s) or time.time() - t_hit > self.max_s:
                         break
             if got:
                 self._audio = np.concatenate(got)
         except Exception:
             log.warning("listening during playback failed", exc_info=True)
         finally:
+            self._untap()
             self._done.set()
 
 
@@ -796,6 +929,63 @@ def _call_wake_detector(cfg):
             log.warning("no wake word detector for calls; only talking over Jarvis interrupts it", exc_info=True)
             _CALL_WAKE = False
     return _CALL_WAKE or None
+
+
+def _wake_names(cfg) -> list[str]:
+    """The assistant's name plus its extra spellings (wake_word.names), and "Jarvis" as a fallback."""
+    extra = [str(n) for n in ((cfg.get("wake_word") or {}).get("names") or [])]
+    return list(dict.fromkeys([cfg.assistant_name, *extra, "Jarvis"]))
+
+
+class _NameEar:
+    """A small Whisper model that checks whether a short burst from the other side contains the assistant's
+    name. The stock wake model only knows "Hey Jarvis", so this is what makes "Hey Kav" work in calls."""
+    _model = None
+    _lock = threading.Lock()
+
+    def __init__(self, names: list[str], language: str, model: str = "base"):
+        self.names, self.language, self.model_name = names, language, model
+
+    def load(self):
+        with _NameEar._lock:
+            if _NameEar._model is None:
+                from faster_whisper import WhisperModel
+                _NameEar._model = WhisperModel(self.model_name, device="cpu", compute_type="int8")
+        return self
+
+    def heard_name(self, audio: np.ndarray) -> bool:
+        segs, _ = _NameEar._model.transcribe(audio.astype(np.float32) / 32768.0, language=self.language,
+                                             beam_size=1, vad_filter=False, condition_on_previous_text=False,
+                                             hotwords=" ".join(self.names))
+        text = " ".join(s.text.strip() for s in segs).strip()
+        found = self.called(text)
+        log.info("whatsapp call: burst %r -> name %s", text, found)
+        return found
+
+    def called(self, text: str) -> bool:
+        """'Hey Kav' / 'Heykav' / 'Ey Kav'. A short name alone doesn't count: Whisper hears "Kahve" as "Kav ve"."""
+        words = normalize(text).replace("'", " ").split()
+        names = [normalize(n) for n in self.names]
+        greet = ("hey", "hei", "hay", "ey", "hi", "he")
+        for i, w in enumerate(words):
+            if any(w == g + n for g in greet for n in names):
+                return True
+            nxt = words[i + 1] if i + 1 < len(words) else ""
+            if w in greet and nxt in names:
+                return True
+            if w in names and len(w) >= 5:                # a long name ("Jarvis") is clear enough on its own
+                return True
+        return False
+
+
+async def _call_name_ear(ctx, code: str | None = None):
+    """Load the name check for calls (once; a few seconds the first time). None if it can't load."""
+    try:
+        lang = load_language(code or ctx.cfg.language)
+        return await asyncio.to_thread(_NameEar(_wake_names(ctx.cfg), lang.stt_language).load)
+    except Exception:
+        log.warning("no name check for calls; only the wake word and talking over interrupt", exc_info=True)
+        return None
 
 
 def _default_speaker_name() -> str:
@@ -942,6 +1132,7 @@ class CallRelay:
         self._heard = False
         self._out = self._pcmic = None
         self._rate = 48000
+        self.tap = None
 
     def state(self) -> dict:
         return {"active": self.active, "name": self.name, "talk": self.talk, "source": self.source,
@@ -1014,6 +1205,9 @@ class CallRelay:
         """The user's voice (int16 mono)."""
         if not (self.active and self.talk) or not pcm.size:
             return
+        tap = self.tap
+        if tap is not None:
+            tap(pcm, rate)                           # Kav listens for its name in the user's voice
         if not self._heard:
             self._heard = True
             log.info("whatsapp call: the user's voice (%s) is reaching the call", self.source)
@@ -1022,6 +1216,13 @@ class CallRelay:
             pcm = np.interp(x, np.arange(len(pcm)), pcm.astype(np.float32)).astype(np.int16)
         with self._lock:
             self._buf = np.concatenate([self._buf, pcm])[-self._rate:]     # never lag more than 1 s
+
+    def overhear(self, pcm: np.ndarray, rate: int = 16000):
+        """The user's phone voice while they only listen to the call: not sent into the call, but Kav still
+        hears its name ("Hey Kav") in it."""
+        tap = self.tap
+        if self.active and tap is not None and pcm.size:
+            tap(pcm, rate)
 
     def _play(self, outdata, frames, time_info, status):
         with self._lock:
@@ -1221,7 +1422,9 @@ async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=Non
         result = await _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor,
                                  song_title if song_pcm is not None else "") + group_note
         if RELAY.takeover and not RELAY.hangup:
-            result += await _user_has_call(ctx, cw, shown)
+            async def rejoin(heard, who="them"):
+                return await _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, "", heard, who)
+            result += await _user_has_call(ctx, cw, shown, rejoin=rejoin)
         return result
     finally:
         RELAY.end()
@@ -1232,16 +1435,42 @@ async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=Non
         status("")
 
 
-async def _user_has_call(ctx, cw, shown, max_minutes: float = 120) -> str:
-    """The user took over: keep the call (and their voice relay) open until they or the other side end it."""
+async def _user_has_call(ctx, cw, shown, max_minutes: float = 120, rejoin=None) -> str:
+    """The user took over: keep the call (and their voice relay) open until they or the other side end it.
+    With `rejoin`, Jarvis keeps listening to the other side meanwhile: if they say the wake word, it hears them
+    out and talks with them again (rejoin(audio) runs the conversation and returns its outcome)."""
     ctx.bus.status.emit(f"You're on the call with {shown}")
     ctx.bus.notify.emit("WhatsApp call", f"You have the call with {shown}. End it from WhatsApp, the phone or the tray.")
+    wcfg = _wcfg(ctx)
+    conv = wcfg.get("conversation") or {}
+    detector = await asyncio.to_thread(_call_wake_detector, ctx.cfg) \
+        if rejoin is not None and conv.get("interrupt_on_wake", True) else None
+    name_ear = await _call_name_ear(ctx) if detector is not None else None
     end = time.time() + 60 * max_minutes
-    while time.time() < end and not RELAY.hangup:
-        await asyncio.sleep(1.0)
-        if not await asyncio.to_thread(_call_alive, cw, 2):
-            return " The user talked with them until the call ended."
-    return " The user talked with them, then ended the call."
+    ears, said = None, ""
+    try:
+        while time.time() < end and not RELAY.hangup:
+            if detector is not None and ears is None:  # wake word only: the user talking isn't an interruption
+                ears = _Ears(detector, 1e9, float(conv.get("pause_s", 1.2)),
+                             float(wcfg.get("reply_max_s", 25)), name_ear).start()
+            await asyncio.sleep(1.0)
+            if ears is not None and ears.hit.is_set():
+                heard, who = await asyncio.to_thread(ears.audio), ears.who
+                ears = None
+                log.info("whatsapp call: %s called Jarvis back into the call", "the user" if who == "user" else shown)
+                RELAY.takeover = False
+                RELAY._notify()
+                said += f" Then {'the user' if who == 'user' else shown} called you back in: " + await rejoin(heard, who)
+                if RELAY.hangup or not RELAY.takeover:
+                    return said
+                ctx.bus.status.emit(f"You're on the call with {shown}")
+                continue
+            if not await asyncio.to_thread(_call_alive, cw, 2):
+                return said + " The user talked with them until the call ended."
+        return said + " The user talked with them, then ended the call."
+    finally:
+        if ears is not None:
+            ears.stop()
 
 
 def _call_alive(cw, tries: int = 3) -> bool:
@@ -1265,7 +1494,8 @@ def _call_alive(cw, tries: int = 3) -> bool:
     return win32gui.IsWindow(cw.handle)      # nothing readable right now: trust the window
 
 
-async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, song_title) -> str:
+async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, song_title, heard=None,
+                    heard_from: str = "them") -> str:
     """Talk back and forth until the conversation is done, then return the outcome and transcript."""
     from ..speech.tts import EdgeTTS
     from .call_chat import CallChat
@@ -1287,7 +1517,10 @@ async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, s
     detector = await asyncio.to_thread(_call_wake_detector, ctx.cfg) \
         if conv.get("interrupt_on_wake", True) else None
     talk_over_s = float(conv.get("interrupt_after_s", 1.6) or 0) or 1e9
-    pending, direct = None, False                      # what they said while interrupting Jarvis
+    name_ear = await _call_name_ear(ctx, code) if conv.get("interrupt_on_wake", True) else None
+    pending, direct = heard, heard is not None         # what they said while interrupting Jarvis
+    meanwhile = ""                                     # what they said while Kav talked (no interruption)
+    from_user = heard is not None and heard_from == "user"   # the user said "Hey Kav" in the call
     for _ in range(int(conv.get("max_turns", 14))):
         if RELAY.takeover or RELAY.hangup:
             break
@@ -1307,14 +1540,19 @@ async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, s
             text = (await asyncio.to_thread(stt.transcribe, audio, code)).strip()
         log.info("whatsapp call - %s: %r", shown, text)
         silent = 0 if text else silent + 1
+        if meanwhile:
+            text = f"(While you were talking they said: “{meanwhile}”) {text}".strip()
+            meanwhile, silent = "", 0
         if time.time() > deadline:
             text += " (Note: the call has gone on long. Wrap up and say goodbye now.)"
-        names = ("jarvis", "carvis", "cervis", "jervis", ctx.cfg.assistant_name.lower(),
-                 *[str(n).lower() for n in ((ctx.cfg.get("wake_word") or {}).get("names") or [])])
-        if text and (direct or any(n in text.lower() for n in names)):
+        if text and not from_user and (direct or find_name(text, [*_wake_names(ctx.cfg), "carvis", "cervis", "jervis"])[0]):
             text = f"[{shown} is talking to you directly]: {text}"
             log.info("whatsapp call - %s addressed Jarvis directly", shown)
-        chat.heard(text)
+        if from_user:
+            log.info("whatsapp call - the user to Jarvis: %r", text)
+            chat.owner_said(text)
+        else:
+            chat.heard(text)
         status(f"Thinking… ({shown})")
         line, end = await chat.next_line()
         end = end or silent >= 3
@@ -1327,9 +1565,9 @@ async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, s
             break
         status(f"Talking to {shown}…")
         ears = _Ears(detector, talk_over_s, float(conv.get("pause_s", 1.2)),
-                     float(wcfg.get("reply_max_s", 25))).start()
+                     float(wcfg.get("reply_max_s", 25)), name_ear).start()
         await asyncio.to_thread(_play_into_call, pcm, device, 24000, None, ears.hit)
-        direct = False
+        direct = from_user = False
         if ears.hit.is_set():                          # they cut in: stop talking and hear them out
             if monitor is not None:
                 monitor.clear()
@@ -1337,9 +1575,15 @@ async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, s
             status(f"Listening to {shown}…")
             pending = await asyncio.to_thread(ears.audio)
             direct = ears.reason == "wake word"
+            from_user = ears.who == "user"
             continue                                   # answer what they said, even after a goodbye
         ears.stop()
-        if end:
+        said = await asyncio.to_thread(ears.meanwhile)
+        if said.size and stt is not None:
+            meanwhile = (await asyncio.to_thread(stt.transcribe, said, code)).strip()
+            if meanwhile:
+                log.info("whatsapp call - %s said while Jarvis talked: %r", shown, meanwhile)
+        if end and not meanwhile:
             await asyncio.sleep(1.0)
             break
     ctx.audit.write(tool="whatsapp_call", args={"contact": shown}, decision="conversation",

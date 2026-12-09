@@ -201,15 +201,16 @@ def main():
     orch.set_silent(silent)
     menu.addAction(silent_action)
 
-    def train_voice():
+    def train_voice(language: str):
         # run the enrollment in its own console window (pythonw has none)
         import subprocess
         from pathlib import Path
         exe = Path(sys.executable)
         console_python = exe.with_name("python.exe") if exe.name.lower() == "pythonw.exe" else exe
-        subprocess.Popen([str(console_python), "-m", "jarvis.enroll"], cwd=str(ROOT_DIR),
+        subprocess.Popen([str(console_python), "-m", "jarvis.enroll", "--lang", language], cwd=str(ROOT_DIR),
                          creationflags=subprocess.CREATE_NEW_CONSOLE)
-    menu.addAction(QAction("Train my voice…", menu, triggered=train_voice))
+    train_tr = QAction("Türkçe eğit…", menu, triggered=lambda: train_voice("tr"))
+    train_en = QAction("Train in English…", menu, triggered=lambda: train_voice("en"))
 
     def train_face():
         import subprocess
@@ -329,6 +330,50 @@ def main():
     female_action.toggled.connect(lambda on: (orch.set_female_voice(on), settings.setValue("female_voice", on)))
     orch.set_female_voice(female_on)
 
+    langs = QActionGroup(menu)
+    langs.setExclusive(True)
+    lang_actions = {}
+    for l_key, l_text in (("tr", "Türkçe"), ("en", "English"), ("auto", "Auto (the one I speak)")):
+        a = QAction(l_text, menu, checkable=True)
+        a.setActionGroup(langs)
+        a.triggered.connect(lambda _=False, k=l_key: (orch.set_language_mode(k), settings.setValue("language", k)))
+        lang_actions[l_key] = a
+    saved_lang = settings.value("language", str(cfg.get("language_mode", "tr")), type=str)
+    if saved_lang not in lang_actions:
+        saved_lang = cfg.language if cfg.language in lang_actions else "auto"
+    lang_actions[saved_lang].setChecked(True)
+    orch.set_language_mode(saved_lang)
+
+    def on_language(code: str):                     # "speak English" said out loud
+        if code in lang_actions:
+            lang_actions[code].setChecked(True)
+            settings.setValue("language", code)
+    bus.language_changed.connect(on_language)
+
+    watch_action = QAction("Watch my screen", menu, checkable=True, checked=False)
+    watch_action.triggered.connect(lambda on: orch.set_screen_watch(on))
+
+    def on_watch(on: bool):
+        watch_action.blockSignals(True)
+        watch_action.setChecked(on)
+        watch_action.blockSignals(False)
+    bus.screen_watch_changed.connect(on_watch)
+
+    places = QActionGroup(menu)
+    places.setExclusive(True)
+    place_actions = {}
+    for p_key, p_text in (("bottom-right", "Bottom right"), ("bottom-center", "Bottom center"),
+                          ("bottom-left", "Bottom left"), ("center", "Center"),
+                          ("top-right", "Top right"), ("top-left", "Top left")):
+        a = QAction(p_text, menu, checkable=True)
+        a.setActionGroup(places)
+        a.triggered.connect(lambda _=False, k=p_key: (window.set_position(k), settings.setValue("position", k)))
+        place_actions[p_key] = a
+    saved_place = settings.value("position", cfg.ui.get("position", "bottom-right"), type=str)
+    saved_place = saved_place if saved_place in place_actions else "bottom-right"
+    place_actions[saved_place].setChecked(True)
+    window.set_position(saved_place)
+
     # --- the styled menu (same actions, grouped; the plain `menu` only owns them)
     from .ui.menu import JarvisMenu
     acts = {a.text().split("  (")[0]: a for a in menu.actions()}
@@ -347,6 +392,15 @@ def main():
     nice.item(text_action, "text", "", "Status, what you said and the answer under the orb")
     nice.item(hud_action, "hud", key("hud"), "Clock, weather, schedule, calls and system on the screen edge")
     nice.item(video_action, "video", "", f"{cfg.assistant_name} sees you through the webcam")
+    nice.item(watch_action, "show", "", "Sees what you show and scroll through, not just one screenshot "
+                                        "(sent only with your next request)")
+    place_menu = nice.submenu("Position", "", "Where the orb sits on the screen")
+    for a in place_actions.values():
+        place_menu.addAction(a)
+    nice.section("Language")
+    nice.item(lang_actions["tr"], "", "", "Always Turkish; no “Türkçe mi, İngilizce mi?”")
+    nice.item(lang_actions["en"], "", "", "Always English")
+    nice.item(lang_actions["auto"], "", "", "Answers in the language you spoke")
     nice.section("Personality")
     nice.item(mode_actions["jarvis"], "", "", "The usual butler")
     nice.item(mode_actions["girlfriend"], "", "", "Sweet, affectionate and flirty; female voice")
@@ -365,7 +419,9 @@ def main():
     nice.section("Setup")
     nice.item(acts["Connect phone…"], "phone", "", "Pair your phone (QR code)")
     nice.item(acts["Connect browser…"], "", "", f"Let {cfg.assistant_name} use Chrome / Edge without your mouse")
-    nice.item(acts["Train my voice…"], "voice")
+    train_menu = nice.submenu("Train my voice", "voice", "Your voice, the wake phrase and the words it mishears")
+    train_menu.addAction(train_tr)
+    train_menu.addAction(train_en)
     nice.item(acts["Train my face…"], "face")
     nice.item(cfg_action, "config")
     nice.item(hist_action, "history")

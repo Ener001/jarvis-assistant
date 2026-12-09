@@ -170,6 +170,7 @@ class RemoteServer:
                             if to_call:
                                 self.relay.feed(frame, 16000)        # into the WhatsApp call
                             else:
+                                self.relay.overhear(frame, 16000)    # listening in: "Hey Kav" still works
                                 self.orch.router.push_external(frame)
                 elif msg.type == WSMsgType.TEXT:
                     try:

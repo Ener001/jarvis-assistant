@@ -117,7 +117,7 @@ screen:
   annotation_seconds: 45
 
 ui:
-  position: bottom-center         # bottom-center | center | top-right
+  position: bottom-right          # bottom-right | bottom-center | bottom-left | center | top-right | top-left (also in the menu)
   hide_when_idle_s: 10            # 0 = never auto-hide
   orb_size: 200
   show_text: true                 # text under the orb (status, what you said, answers); also in the right-click menu

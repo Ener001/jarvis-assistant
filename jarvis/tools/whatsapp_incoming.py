@@ -169,7 +169,9 @@ class CallAnswerer:
             summary = await _converse(ctx, wcfg, device, cw, caller, opening, goal, code, monitor, "")
             if RELAY.takeover and not RELAY.hangup:
                 from .whatsapp import _user_has_call
-                summary += await _user_has_call(ctx, cw, caller)
+                async def rejoin(heard, who="them"):
+                    return await _converse(ctx, wcfg, device, cw, caller, opening, goal, code, monitor, "", heard, who)
+                summary += await _user_has_call(ctx, cw, caller, rejoin=rejoin)
         finally:
             RELAY.end()
             await asyncio.to_thread(_hang_up, main.handle)

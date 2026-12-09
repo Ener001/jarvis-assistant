@@ -40,7 +40,8 @@ def make_stt(cfg, lang, extra_langs=()) -> STT:
         languages = [lang.stt_language, *(x.stt_language for x in extra_langs)]
         if any(code != "en" for code in languages) and model.endswith(".en"):
             model = model[:-3]  # English-only checkpoints can't do other languages
-        return WhisperSTT(model, cfg.stt.device, cfg.stt.compute_type, lang.stt_language, languages=languages)
+        return WhisperSTT(model, cfg.stt.device, cfg.stt.compute_type, lang.stt_language,
+                          hint=cfg.assistant_name, languages=languages)
     raise ValueError(f"unknown STT engine {cfg.stt.engine!r}")
 
 

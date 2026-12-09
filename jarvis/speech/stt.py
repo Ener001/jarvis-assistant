@@ -59,13 +59,17 @@ class WhisperSTT:
         if len(self.languages) > 1:
             language = self.detect(samples, prefer)
         self.last_language = language
+        from . import vocab
         segments, _ = self.model.transcribe(
             samples, language=language, beam_size=1, vad_filter=True,
             condition_on_previous_text=False, initial_prompt=f"{self.hint}.",
+            hotwords=vocab.hotwords(language),          # the user's own words, from voice training
         )
         parts = [s.text.strip() for s in segments if s.no_speech_prob < 0.7]
         text = " ".join(parts).strip()
-        return "" if text.lower() in _HALLUCINATIONS else text
+        if text.lower() in _HALLUCINATIONS:
+            return ""
+        return vocab.fix(text, language)
 
     def detect(self, samples: np.ndarray, prefer: str | None = None) -> str:
         """Which of the allowed languages is this? (Whisper's guess, limited to self.languages.)"""
