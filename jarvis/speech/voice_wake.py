@@ -27,6 +27,10 @@ def find_name(text: str, names: list[str]) -> tuple[bool, str]:
     words = normalize(text).replace("'", " ").split()
     targets = [normalize(n) for n in names]
     for i, w in enumerate(words):
+        for pre in ("hey", "hei", "hay", "ey"):        # "Heykav": Whisper glued the greeting to a short name
+            if w.startswith(pre) and w[len(pre):] in targets:
+                w = w[len(pre):]
+                break
         if w in targets or any(difflib.SequenceMatcher(None, w, t).ratio() >= 0.8 for t in targets if len(t) > 3):
             rest = words[i + 1:]
             while rest and rest[0] in _FILLER:

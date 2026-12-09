@@ -22,7 +22,7 @@ QPushButton#hide { background: transparent; color: #8794ad; padding: 6px 6px; }
 class TypeBox(QWidget):
     visibility_changed = Signal(bool)
 
-    def __init__(self, orchestrator, placeholder: str = "Type a command for Jarvis…  (Enter = send, Esc = hide)"):
+    def __init__(self, orchestrator, placeholder: str = ""):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.orch = orchestrator
         self.setObjectName("typebox")
@@ -34,7 +34,8 @@ class TypeBox(QWidget):
         self._hist_i = 0
         self._drag = None
 
-        self.edit = QLineEdit(placeholderText=placeholder)
+        name = getattr(getattr(orchestrator, "cfg", None), "assistant_name", "Jarvis")
+        self.edit = QLineEdit(placeholderText=placeholder or f"Type a command for {name}…  (Enter = send, Esc = hide)")
         self.edit.returnPressed.connect(self._send)
         send = QPushButton("Send")
         send.clicked.connect(self._send)

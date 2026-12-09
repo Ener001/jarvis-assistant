@@ -408,7 +408,8 @@ class Orchestrator:
                 model = vcfg.get("wake_model", "auto")
                 if model == "auto":
                     model = "base.en" if self.lang.stt_language == "en" else "base"
-                vw = VoiceWake(vp, model, self.lang.stt_language, [self.cfg.assistant_name],
+                extra = [str(n) for n in ((self.cfg.get("wake_word") or {}).get("names") or [])]
+                vw = VoiceWake(vp, model, self.lang.stt_language, [self.cfg.assistant_name, *extra],
                                on_wake=lambda rest, audio: self._call(self._on_voice_wake, rest, audio))
                 self._wake_names = vw.names
                 await asyncio.to_thread(vw.load)

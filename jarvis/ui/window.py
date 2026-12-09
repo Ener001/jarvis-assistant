@@ -105,7 +105,7 @@ class JarvisWindow(QWidget):
     def on_state(self, state: str):
         self.orb.set_state(state)
         self._state = state
-        self.status.setText(self.lang.t("idle", hotkey=self.hotkey_label) if state == "idle" else self.lang.t(state))
+        self.status.setText(self.lang.t("idle", hotkey=self.hotkey_label, name=self.cfg.assistant_name) if state == "idle" else self.lang.t(state))
         idle_s = int(self.cfg.ui.hide_when_idle_s or 0)
         if state == "idle" and idle_s > 0:
             self._hide_timer.start(idle_s * 1000)

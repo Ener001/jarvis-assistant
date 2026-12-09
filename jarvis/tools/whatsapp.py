@@ -1309,7 +1309,8 @@ async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, s
         silent = 0 if text else silent + 1
         if time.time() > deadline:
             text += " (Note: the call has gone on long. Wrap up and say goodbye now.)"
-        names = ("jarvis", "carvis", "cervis", "jervis", ctx.cfg.assistant_name.lower())
+        names = ("jarvis", "carvis", "cervis", "jervis", ctx.cfg.assistant_name.lower(),
+                 *[str(n).lower() for n in ((ctx.cfg.get("wake_word") or {}).get("names") or [])])
         if text and (direct or any(n in text.lower() for n in names)):
             text = f"[{shown} is talking to you directly]: {text}"
             log.info("whatsapp call - %s addressed Jarvis directly", shown)

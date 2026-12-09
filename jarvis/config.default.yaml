@@ -70,6 +70,7 @@ wake_word:
   engine: openwakeword
   models: [hey_jarvis]            # built-in name or path to your own .onnx model
   threshold: 0.5
+  names: []                       # extra spellings of the name that wake it (useful for short names, e.g. [kav, kaf, cav])
   interrupt_while_speaking: false # true = "Hey Jarvis" cuts Jarvis off mid-sentence (may self-trigger on speakers)
 
 voice_profile:

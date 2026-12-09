@@ -80,7 +80,7 @@ def main():
     cfg = load_config()
     lang = load_language(cfg.language)
     dev = sd.query_devices(kind="input")["name"]
-    print(f"\nJarvis voice enrollment · microphone: {dev}")
+    print(f"\n{cfg.assistant_name} voice enrollment · microphone: {dev}")
     print("Do this somewhere quiet, at your normal distance from the mic.")
     print("Bunu sessiz bir yerde, mikrofona normal uzaklıkta yapın.\n")
     input("Press Enter to start / Başlamak için Enter'a basın… ")
@@ -89,8 +89,8 @@ def main():
     floor = rms(record(2.0))
     print(f"     room noise: {floor:.0f}")
 
-    print("\n2/3  Say “Hey Jarvis” the way you normally would (5×)")
-    wake_clips = [take(f"“Hey Jarvis”  ({i + 1}/5)", 3.0, floor, 0.5) for i in range(5)]
+    print(f"\n2/3  Say “Hey {cfg.assistant_name}” the way you normally would (5×)")
+    wake_clips = [take(f"“Hey {cfg.assistant_name}”  ({i + 1}/5)", 3.0, floor, 0.5) for i in range(5)]
 
     print("\n3/3  Read each sentence aloud / Her cümleyi sesli okuyun (5×)")
     sentences = [take(f"“{s}”", 6.0, floor, 1.5) for s in SENTENCES]
@@ -115,7 +115,7 @@ def main():
         heard.append((text, ok))
         if not ok:
             for w in text.lower().replace(",", " ").replace(".", " ").split():
-                if len(w) >= 4 and w not in _FILLER:
+                if len(w) >= min(4, len(cfg.assistant_name)) and w not in _FILLER:
                     misses[w] = misses.get(w, 0) + 1
     vp.wake_aliases = sorted(w for w, n in misses.items() if n >= 2)
     for text, ok in heard:
@@ -133,7 +133,7 @@ def main():
         save_wav(clips_dir / f"sentence_{i + 1}.wav", c)
     print(f"\n✓ Saved {PROFILE_PATH}")
     if recognised + sum(misses.get(a, 0) for a in vp.wake_aliases) < 3:
-        print("  Note: Whisper struggled to hear the name. Try enrolling again and say “Hey Jarvis” a bit "
+        print(f"  Note: Whisper struggled to hear the name. Try enrolling again and say “Hey {cfg.assistant_name}” a bit "
               "more slowly, or keep using Alt+Space.")
     print("Restart Jarvis to use it (tray → Quit, then start again).")
     print("Jarvis'i yeniden başlatın (tepsi → Quit, sonra tekrar başlatın).\n")

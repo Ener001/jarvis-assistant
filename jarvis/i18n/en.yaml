@@ -6,7 +6,7 @@ edge_voice: en-GB-RyanNeural
 reply_instruction: "Always reply in English."
 
 strings:
-  idle: "Say \"Hey Jarvis\" or press {hotkey}"
+  idle: "Say \"Hey {name}\" or press {hotkey}"
   listening: "Listening…"
   thinking: "Thinking…"
   speaking: "Speaking"

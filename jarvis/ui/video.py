@@ -14,7 +14,7 @@ class VideoWindow(QWidget):
         self.orch = orch
         self.owner_name = owner_name
         self.stranger = stranger
-        self.setWindowTitle("Jarvis · camera")
+        self.setWindowTitle("Camera")
         self.resize(480, 300)
         self.view = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
         self.view.setMinimumSize(240, 135)

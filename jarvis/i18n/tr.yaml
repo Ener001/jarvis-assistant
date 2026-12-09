@@ -6,7 +6,7 @@ edge_voice: tr-TR-AhmetNeural
 reply_instruction: "Always reply in Turkish (Türkçe), even if tool output is in English."
 
 strings:
-  idle: "\"Hey Jarvis\" deyin ya da {hotkey} tuşlarına basın"
+  idle: "\"Hey {name}\" deyin ya da {hotkey} tuşlarına basın"
   listening: "Dinliyorum…"
   thinking: "Düşünüyorum…"
   speaking: "Konuşuyor"

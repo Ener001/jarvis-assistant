@@ -175,7 +175,7 @@ def main():
     bus.security_changed.connect(on_security)
     menu.addAction(sec_action)
 
-    busy_action = QAction("Busy mode (Jarvis answers my WhatsApp calls)", menu, checkable=True, checked=False)
+    busy_action = QAction(f"Busy mode ({cfg.assistant_name} answers my WhatsApp calls)", menu, checkable=True, checked=False)
     busy_action.toggled.connect(orch.set_busy)
 
     def on_busy(on: bool):
@@ -252,11 +252,11 @@ def main():
         ext = ROOT / "browser_extension"
         QApplication.clipboard().setText(browser_token())
         box = QMessageBox(QMessageBox.Icon.Information, "Connect browser",
-                          "Jarvis can read and use web pages in Chrome or Edge without touching your mouse.\n\n"
+                          f"{cfg.assistant_name} can read and use web pages in Chrome or Edge without touching your mouse.\n\n"
                           "1. Open chrome://extensions (or edge://extensions) and turn on Developer mode.\n"
                           "2. Click “Load unpacked” and choose the folder that opens now:\n"
                           f"     {ext}\n"
-                          "3. Click the Jarvis icon in the toolbar, paste the pairing code (already copied) "
+                          "3. Click the J icon in the toolbar, paste the pairing code (already copied) "
                           "and press Connect.", parent=window)
         box.setWindowModality(Qt.WindowModality.WindowModal)
         box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
@@ -269,7 +269,7 @@ def main():
     # --- a WhatsApp call Jarvis placed: join in / take over / end it from the PC (only shown during the call)
     from .tools.whatsapp import RELAY
     wa_talk = QAction("WhatsApp call: talk too (PC mic)", menu, checkable=True, visible=False)
-    wa_take = QAction("WhatsApp call: take over (Jarvis stops talking)", menu, visible=False)
+    wa_take = QAction(f"WhatsApp call: take over ({cfg.assistant_name} stops talking)", menu, visible=False)
     wa_end = QAction("WhatsApp call: end it", menu, visible=False)
     wa_talk.toggled.connect(lambda on: RELAY.set_talk(on, "pc"))
     wa_take.triggered.connect(lambda: RELAY.take_over("pc"))
@@ -287,7 +287,7 @@ def main():
         if st.get("active"):
             name = st.get("name", "")
             wa_talk.setText(f"Call with {name}: talk too (PC mic)")
-            wa_take.setText(f"Call with {name}: take over (Jarvis stops talking)")
+            wa_take.setText(f"Call with {name}: take over ({cfg.assistant_name} stops talking)")
             wa_end.setText(f"Call with {name}: end it")
     bus.wa_call.connect(on_wa_call)
     RELAY.listeners.append(bus.wa_call.emit)
@@ -319,7 +319,7 @@ def main():
     modes = QActionGroup(menu)
     modes.setExclusive(True)
     mode_actions = {}
-    for m_key, m_text in (("jarvis", "Jarvis"), ("girlfriend", "Girlfriend mode"), ("private", "Private mode")):
+    for m_key, m_text in (("jarvis", cfg.assistant_name), ("girlfriend", "Girlfriend mode"), ("private", "Private mode")):
         a = QAction(m_text, menu, checkable=True)
         a.setActionGroup(modes)
         a.triggered.connect(lambda _=False, k=m_key: orch.set_mode(k))
@@ -337,16 +337,16 @@ def main():
     def key(action: str) -> str:
         return next((h["keys"] for h in hotkeys if h.get("action") == action), "").replace("+", " + ").title()
     nice.section("Voice")
-    nice.item(acts["Talk"], "talk", key("toggle"), "Start talking (or stop Jarvis)")
+    nice.item(acts["Talk"], "talk", key("toggle"), f"Start talking (or stop {cfg.assistant_name})")
     nice.item(type_action, "type", key("type"), "A box for typing commands instead of speaking")
-    nice.item(wake, "wake", "", "Listen for “Hey Jarvis”")
+    nice.item(wake, "wake", "", f"Listen for “Hey {cfg.assistant_name}”")
     nice.item(silent_action, "silent", "", "Answers only as text, no voice on the PC")
     nice.item(acts["New conversation"], "new", "", "Forget the current conversation")
     nice.section("Display")
     nice.item(acts["Show / hide"], "show", key("show_window"))
     nice.item(text_action, "text", "", "Status, what you said and the answer under the orb")
     nice.item(hud_action, "hud", key("hud"), "Clock, weather, schedule, calls and system on the screen edge")
-    nice.item(video_action, "video", "", "Jarvis sees you through the webcam")
+    nice.item(video_action, "video", "", f"{cfg.assistant_name} sees you through the webcam")
     nice.section("Personality")
     nice.item(mode_actions["jarvis"], "", "", "The usual butler")
     nice.item(mode_actions["girlfriend"], "", "", "Sweet, affectionate and flirty; female voice")
@@ -355,7 +355,7 @@ def main():
     nice.item(female_action, "", "", "Use a female voice in every mode")
     nice.section("Modes")
     nice.item(sec_action, "security", "", "Lock the PC when you leave; photo alert if someone else uses it")
-    nice.item(busy_action, "busy", "", "Jarvis answers your WhatsApp calls and takes a message")
+    nice.item(busy_action, "busy", "", f"{cfg.assistant_name} answers your WhatsApp calls and takes a message")
     call_head = nice.section("Live call")
     nice.item(wa_talk, "mic")
     nice.item(wa_take, "takeover")
@@ -364,16 +364,16 @@ def main():
     bus.wa_call.connect(lambda st: call_head.setVisible(bool(st.get("active"))))
     nice.section("Setup")
     nice.item(acts["Connect phone…"], "phone", "", "Pair your phone (QR code)")
-    nice.item(acts["Connect browser…"], "", "", "Let Jarvis use Chrome / Edge without your mouse")
+    nice.item(acts["Connect browser…"], "", "", f"Let {cfg.assistant_name} use Chrome / Edge without your mouse")
     nice.item(acts["Train my voice…"], "voice")
     nice.item(acts["Train my face…"], "face")
     nice.item(cfg_action, "config")
     nice.item(hist_action, "history")
     nice.item(logs_action, "logs")
     nice.addSeparator()
-    nice.item(restart_action, "", "", "Restart Jarvis (loads changes to its code)")
+    nice.item(restart_action, "", "", f"Restart {cfg.assistant_name} (loads changes to its code)")
     nice.item(quit_action, "quit")
-    status_text = {"idle": ("Online · say “Hey Jarvis”", "#2bffb8"), "listening": ("Listening…", "#00e5ff"),
+    status_text = {"idle": (f"Online · say “Hey {cfg.assistant_name}”", "#2bffb8"), "listening": ("Listening…", "#00e5ff"),
                    "thinking": ("Thinking…", "#b36bff"), "speaking": ("Speaking…", "#4d8bff"),
                    "confirm": ("Waiting for your OK", "#ffb02e"), "loading": ("Starting up…", "#8794ad")}
     bus.state_changed.connect(lambda s: nice.set_status(*status_text.get(s, (s.title(), "#8794ad"))))
