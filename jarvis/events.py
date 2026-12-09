@@ -35,4 +35,9 @@ class Bus(QObject):
     show_window = Signal()
     notify = Signal(str, str)            # title, message (tray balloon)
     video_changed = Signal(bool)         # video conversation (webcam) on/off
+    restart_requested = Signal()         # self-repair: relaunch Jarvis to load the fixed code
+    mode_changed = Signal(str)           # personality mode: jarvis | girlfriend | private (UI theme follows)
+    security_changed = Signal(bool)      # security mode (webcam guard) on/off
+    hud_changed = Signal(bool)           # HUD panels shown/hidden
+    busy_changed = Signal(bool)          # busy mode: Jarvis answers incoming WhatsApp calls
     wa_call = Signal(object)             # WhatsApp call Jarvis placed: dict(active, name, talk, source, takeover)

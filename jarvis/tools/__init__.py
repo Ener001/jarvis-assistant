@@ -99,7 +99,7 @@ class ToolRegistry:
             return f"INVALID_ARGUMENTS: {err}. Received: {json.dumps(args)[:500]}", True
 
         decision = tool.risk(args, ctx) if callable(tool.risk) else ("confirm" if tool.risk == "confirm" else "allow")
-        if decision == "confirm" and ctx.cfg.safety.get("never_ask", False):
+        if decision == "confirm" and (ctx.cfg.safety.get("never_ask", False) or ctx.extra.get("mode") == "private"):
             decision = "allow"           # safety.never_ask: just do it (blocked actions still never run)
         if decision == "block":
             ctx.audit.write(tool=name, args=args, decision="blocked")
@@ -129,5 +129,6 @@ registry = ToolRegistry()
 
 
 def load_builtin_tools() -> ToolRegistry:
-    from . import camera_tools, desktop, schedule_tools, screen_tools, shell, whatsapp  # noqa: F401  (registration side effects)
+    from .. import security  # noqa: F401  (security_mode tool)
+    from . import background, browser, camera_tools, desktop, dev, schedule_tools, screen_tools, self_tools, shell, whatsapp, whatsapp_inbox, whatsapp_incoming  # noqa: F401  (registration side effects)
     return registry

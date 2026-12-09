@@ -29,6 +29,25 @@ llm:
   server_fallbacks: true          # retry on a fallback model if the request is declined by a safety classifier
   conversation_reset_after_s: 300 # start a fresh conversation after this much idle time
 
+hud:                              # info panels on the screen edge (tray -> HUD panels, Ctrl+Alt+U)
+  show: false                     # shown at startup the first time (after that it remembers)
+  side: right                     # right | left
+  city: ""                        # for the weather, e.g. "Amsterdam" (only the city name is sent, to open-meteo.com)
+  opacity: 0.92
+
+security:                         # tray -> Security mode (needs your face profile: tray -> Train my face)
+  lock_when_away: true
+  lock_after_s: 20                # you're out of view this long -> lock the PC
+  stranger_grace_s: 4             # someone else in view this long while you're away -> photo alert
+  alert_every_s: 60
+
+background:                       # long research tasks that run while you keep talking
+  model: claude-opus-5-5
+  effort: medium
+  max_running: 3
+  max_searches: 15
+  max_fetches: 15
+
 stt:
   engine: faster_whisper
   model: auto                     # auto = language pack default (small.en for English). tiny/base/small/medium/large-v3
@@ -36,6 +55,8 @@ stt:
   compute_type: auto              # auto | int8 | float16 | int8_float16
 
 tts:
+  # female voice (tray "Female voice", and always in girlfriend mode); per language, Edge voice names
+  female_voices: {en: en-US-AvaMultilingualNeural, tr: tr-TR-EmelNeural}
   engine: edge                    # edge (free, online) | elevenlabs (API key in .env)
   voice: auto                     # auto = language pack default (en-GB-RyanNeural)
   voices: {}                      # per language, e.g. {en: en-US-AndrewMultilingualNeural, tr: tr-TR-EmelNeural}
@@ -82,6 +103,12 @@ hotkeys:
     action: hide                    # hide the orb (Jarvis keeps listening for "Hey Jarvis")
   - keys: ctrl+alt+t
     action: type                    # show / hide the box for typing commands instead of speaking
+  - keys: ctrl+alt+y
+    action: approve                 # allow the action Jarvis is asking about (no mouse needed)
+  - keys: ctrl+alt+n
+    action: deny                    # decline it
+  - keys: ctrl+alt+u
+    action: hud                     # show / hide the HUD panels
 
 screen:
   max_long_edge: 1568             # screenshot is downscaled to this before upload
@@ -95,6 +122,7 @@ ui:
   show_text: true                 # text under the orb (status, what you said, answers); also in the right-click menu
 
 whatsapp:
+  background: true                # work behind your windows: no mouse, WhatsApp never comes to the front
   # "Call mum on WhatsApp and tell her ..." — Jarvis calls from WhatsApp Desktop on this PC.
   # One-time setup: install VB-CABLE (free, vb-audio.com/Cable) and keep Windows' sound output on your
   # speakers. Jarvis switches WhatsApp's microphone to the cable for its calls and back. Every call needs approval.
@@ -112,6 +140,14 @@ whatsapp:
     interrupt_on_wake: true       # they say "Hey Jarvis" while Jarvis talks: it stops and listens
     interrupt_after_s: 1.6        # they talk over Jarvis this long: it stops and listens (0 = never)
   reply_max_s: 25                 # listen this long at most for their answer
+  incoming:
+    messages: true                # notice new WhatsApp messages (from the chat list; chats aren't marked read)
+    announce: true                # read them out when Jarvis is free (otherwise only a notification)
+    groups: false                 # also announce group messages
+    ignore: []                    # chat names never to announce
+    poll_s: 4
+    answer_after_s: 3             # busy mode: let a call ring this long before Jarvis answers it
+    call_poll_s: 1.5
   contacts: {}                    # optional nicknames -> WhatsApp chat name or phone, e.g. {annem: "Anne", babam: "+905551112233"}
 
 remote:
@@ -156,3 +192,9 @@ commands:
   # - phrases: ["protocol 2608", "protokol 2608"]
   #   say: "Shutting down in ten seconds."
   #   action: {type: powershell, command: "shutdown.exe /s /t 10"}
+
+self_improve:
+  # "fix yourself": Claude studies the logs + code and proposes a fix; you always approve it first
+  log_hours: 72                   # how far back to read the logs
+  effort: high
+  max_rounds: 25

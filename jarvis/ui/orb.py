@@ -19,6 +19,29 @@ PALETTE = {  # state -> (primary, secondary, base wobble, spin speed)
     "error":     ("#ff3b5c", "#ff8a3d", 0.050, 0.5),
 }
 
+THEMES = {
+    "jarvis": PALETTE,
+    # private mode: red and black
+    "private": {
+        "loading":   ("#3a0a0e", "#7a1a22", 0.025, 0.4),
+        "idle":      ("#5c0008", "#ff1f3d", 0.035, 0.25),
+        "listening": ("#ff1f3d", "#ff7a7a", 0.060, 0.6),
+        "thinking":  ("#2a0004", "#ff003c", 0.080, 2.2),
+        "speaking":  ("#8a0010", "#ff4d5e", 0.050, 0.8),
+        "confirm":   ("#ff5a00", "#ff1f3d", 0.060, 0.9),
+        "error":     ("#ff0000", "#600000", 0.050, 0.5),
+    },
+    "girlfriend": {
+        "loading":   ("#7a4a66", "#c79ab5", 0.025, 0.4),
+        "idle":      ("#d63384", "#ff9ccf", 0.035, 0.25),
+        "listening": ("#ff5fa8", "#ffc2e0", 0.060, 0.6),
+        "thinking":  ("#a64dff", "#ff5fa8", 0.080, 2.2),
+        "speaking":  ("#ff4d94", "#ffd6ea", 0.050, 0.8),
+        "confirm":   ("#ffb02e", "#ff6a3d", 0.060, 0.9),
+        "error":     ("#ff3b5c", "#ff8a3d", 0.050, 0.5),
+    },
+}
+
 
 def _lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
@@ -38,6 +61,7 @@ class Orb(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setCursor(Qt.PointingHandCursor)
         self.state = "loading"
+        self.palette = PALETTE
         p, s, w, sp = PALETTE["loading"]
         self.c1, self.c2, self.wobble, self.spin = QColor(p), QColor(s), w, sp
         self.level = 0.0          # smoothed audio level 0..1
@@ -51,6 +75,9 @@ class Orb(QWidget):
         timer.start(16)
 
     # --- inputs
+    def set_theme(self, name: str):
+        self.palette = THEMES.get(name, PALETTE)     # colours glide over on the next frames
+
     def set_state(self, state: str):
         self.state = state if state in PALETTE else "idle"
 
@@ -62,7 +89,7 @@ class Orb(QWidget):
         now = time.monotonic()
         dt = min(0.05, now - self._last)
         self._last = now
-        p, s, w, sp = PALETTE[self.state]
+        p, s, w, sp = self.palette[self.state]
         k = min(1.0, dt * 4.0)
         self.c1 = _lerp_color(self.c1, QColor(p), k)
         self.c2 = _lerp_color(self.c2, QColor(s), k)

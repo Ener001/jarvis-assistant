@@ -124,6 +124,12 @@ class UtteranceRecorder:
 class AudioRouter:
     MODE_OFF, MODE_WAKE, MODE_RECORD = "off", "wake", "record"
 
+    def _spec_buf(self, frame):
+        buf = getattr(self, "_spec", None)
+        buf = frame if buf is None else np.concatenate([buf, frame])[-1024:]
+        self._spec = buf
+        return buf
+
     def __init__(self, device=None, on_level: Callable[[float], None] | None = None):
         self.device = device
         self.on_level = on_level
@@ -230,6 +236,8 @@ class AudioRouter:
             except queue.Empty:
                 continue
             level = rms(frame)
+            from .spectrum import feed
+            feed("mic", self._spec_buf(frame), RATE)
             now = time.monotonic()
             if self.on_level and now - self._last_level_emit > 0.04:
                 self._last_level_emit = now

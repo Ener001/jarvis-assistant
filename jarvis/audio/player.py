@@ -82,6 +82,9 @@ class Player:
                     self._chunks.popleft()
                     self._pos = 0
         out[filled:] = 0
+        if filled:
+            from .spectrum import feed
+            feed("out", out[:filled], RATE)
         now = time.monotonic()
         if self._on_level and now - self._last_emit > 0.04:
             self._last_emit = now

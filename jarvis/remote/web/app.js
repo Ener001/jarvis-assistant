@@ -116,6 +116,16 @@ function onEvent(ev) {
     case "confirm_done": $("confirm").style.display = "none"; break;
     case "notify": toast(`${ev.title}: ${ev.text}`, 4000); break;
     case "stop_audio": stopPlayback(); break;
+    case "security_alert": {
+      toast(`🚨 ${ev.text}`, 8000);
+      if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+      const box = document.createElement("div");
+      box.className = "alert";
+      const img = document.createElement("img"); img.src = ev.image; img.alt = "security photo";
+      const cap = document.createElement("div"); cap.textContent = `🚨 ${ev.text}`;
+      box.append(cap, img); $("log").prepend(box); $("log").scrollTop = 0;
+      break;
+    }
     case "wa_call":
       if (ev.active && !wa.active) toast(`Jarvis is calling ${ev.name} — you can join in or take over below`, 5000);
       if (ev.talk && ev.source === "phone" && !(wa.talk && wa.source === "phone") && speaker)

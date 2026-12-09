@@ -99,6 +99,10 @@ def main():
                 window.fade_out()
         elif action == "type":
             typebox.toggle(window)
+        elif action == "hud":
+            hud_action.toggle()
+        elif action in ("approve", "deny"):
+            hud.answer("y" if action == "approve" else "n")   # only acts while an approval is waiting
     hk.activated.connect(on_hotkey)
 
     # --- tray
@@ -138,6 +142,52 @@ def main():
         settings.setValue("type_box", visible)
     typebox.visibility_changed.connect(on_typebox)
     menu.addAction(type_action)
+
+    # --- HUD panels (right edge of the screen; click-through; hide with the menu, the hotkey or by voice)
+    from .ui.hud import Hud
+    hud = Hud(cfg, orch)
+    hud.on_edit = lambda: typebox.open(window)          # "Edit" on the approval card: type what to do instead
+    orch.hud_card = hud.card_requested.emit             # show_card tool (any thread -> Qt thread)
+    hud_keys = next((h["keys"] for h in hotkeys if h.get("action") == "hud"), "")
+    hud_on = settings.value("hud", bool((cfg.get("hud") or {}).get("show", False)), type=bool)
+    hud_action = QAction("HUD panels" + (f"  ({hud_keys.title()})" if hud_keys else ""), menu,
+                         checkable=True, checked=hud_on)
+
+    def on_hud(on: bool):
+        hud.setVisible(on)
+        settings.setValue("hud", on)
+        hud_action.blockSignals(True)
+        hud_action.setChecked(on)
+        hud_action.blockSignals(False)
+    hud_action.toggled.connect(on_hud)
+    bus.hud_changed.connect(on_hud)                  # "Jarvis, HUD'u kapat" (hud tool)
+    menu.addAction(hud_action)
+    if hud_on:
+        QTimer.singleShot(1200, hud.show)
+
+    sec_action = QAction("Security mode (lock when I leave, alert on strangers)", menu, checkable=True, checked=False)
+    sec_action.toggled.connect(orch.set_security)
+
+    def on_security(on: bool):
+        sec_action.blockSignals(True)
+        sec_action.setChecked(on)
+        sec_action.blockSignals(False)
+    bus.security_changed.connect(on_security)
+    menu.addAction(sec_action)
+
+    busy_action = QAction("Busy mode (Jarvis answers my WhatsApp calls)", menu, checkable=True, checked=False)
+    busy_action.toggled.connect(orch.set_busy)
+
+    def on_busy(on: bool):
+        busy_action.blockSignals(True)
+        busy_action.setChecked(on)
+        busy_action.blockSignals(False)
+        settings.setValue("busy", on)
+        tray.setToolTip(cfg.assistant_name + (" · busy mode: answering WhatsApp calls" if on else ""))
+    bus.busy_changed.connect(on_busy)
+    menu.addAction(busy_action)
+    if settings.value("busy", False, type=bool):
+        busy_action.setChecked(True)
 
     silent = settings.value("silent", bool(cfg.ui.get("silent", False)), type=bool)
     silent_action = QAction("Silent mode (text only, no voice)", menu, checkable=True, checked=silent)
@@ -195,6 +245,27 @@ def main():
 
     menu.addAction(QAction("Connect phone…", menu, triggered=connect_phone))
 
+    def connect_browser():
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from .browser_bridge import browser_token
+        from .config import ROOT_DIR as ROOT
+        ext = ROOT / "browser_extension"
+        QApplication.clipboard().setText(browser_token())
+        box = QMessageBox(QMessageBox.Icon.Information, "Connect browser",
+                          "Jarvis can read and use web pages in Chrome or Edge without touching your mouse.\n\n"
+                          "1. Open chrome://extensions (or edge://extensions) and turn on Developer mode.\n"
+                          "2. Click “Load unpacked” and choose the folder that opens now:\n"
+                          f"     {ext}\n"
+                          "3. Click the Jarvis icon in the toolbar, paste the pairing code (already copied) "
+                          "and press Connect.", parent=window)
+        box.setWindowModality(Qt.WindowModality.WindowModal)
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        os.startfile(ext)
+        box.show()
+
+    menu.addAction(QAction("Connect browser…", menu, triggered=connect_browser))
+
     # --- a WhatsApp call Jarvis placed: join in / take over / end it from the PC (only shown during the call)
     from .tools.whatsapp import RELAY
     wa_talk = QAction("WhatsApp call: talk too (PC mic)", menu, checkable=True, visible=False)
@@ -220,18 +291,109 @@ def main():
             wa_end.setText(f"Call with {name}: end it")
     bus.wa_call.connect(on_wa_call)
     RELAY.listeners.append(bus.wa_call.emit)
-    menu.addSeparator()
-    menu.addAction(QAction("Open config.yaml", menu, triggered=lambda: os.startfile(USER_PATH)))
-
     def open_history():
         path = LOG_DIR / "history.md"
         if not path.exists():
             path.write_text("# Conversation history\n\n", encoding="utf-8")
         os.startfile(path)
-    menu.addAction(QAction("Open history", menu, triggered=open_history))
-    menu.addAction(QAction("Open logs", menu, triggered=lambda: os.startfile(LOG_DIR)))
-    menu.addSeparator()
-    menu.addAction(QAction("Quit", menu, triggered=app.quit))
+    cfg_action = QAction("Open config.yaml", menu, triggered=lambda: os.startfile(USER_PATH))
+    hist_action = QAction("Conversation history", menu, triggered=open_history)
+    logs_action = QAction("Logs", menu, triggered=lambda: os.startfile(LOG_DIR))
+    quit_action = QAction("Quit", menu, triggered=app.quit)
+
+    def restart():
+        """Start a fresh Jarvis (after this one has exited and freed the single-instance lock), then quit."""
+        import subprocess
+        args = list(sys.argv)
+        if args and args[0].endswith("__main__.py"):
+            args = ["-m", "jarvis"] + args[1:]
+        relaunch = "import time, subprocess, sys; time.sleep(4); subprocess.Popen(sys.argv[1:])"
+        subprocess.Popen([sys.executable, "-c", relaunch, sys.executable, *args], cwd=str(ROOT_DIR),
+                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS)
+        app.quit()
+    bus.restart_requested.connect(restart)
+    restart_action = QAction("Restart", menu, triggered=restart)
+
+    # --- personality: Jarvis / girlfriend / private (red and black), and a female voice
+    from PySide6.QtGui import QActionGroup
+    modes = QActionGroup(menu)
+    modes.setExclusive(True)
+    mode_actions = {}
+    for m_key, m_text in (("jarvis", "Jarvis"), ("girlfriend", "Girlfriend mode"), ("private", "Private mode")):
+        a = QAction(m_text, menu, checkable=True)
+        a.setActionGroup(modes)
+        a.triggered.connect(lambda _=False, k=m_key: orch.set_mode(k))
+        mode_actions[m_key] = a
+    female_on = settings.value("female_voice", False, type=bool)
+    female_action = QAction("Female voice", menu, checkable=True, checked=female_on)
+    female_action.toggled.connect(lambda on: (orch.set_female_voice(on), settings.setValue("female_voice", on)))
+    orch.set_female_voice(female_on)
+
+    # --- the styled menu (same actions, grouped; the plain `menu` only owns them)
+    from .ui.menu import JarvisMenu
+    acts = {a.text().split("  (")[0]: a for a in menu.actions()}
+    nice = JarvisMenu(cfg.assistant_name)
+
+    def key(action: str) -> str:
+        return next((h["keys"] for h in hotkeys if h.get("action") == action), "").replace("+", " + ").title()
+    nice.section("Voice")
+    nice.item(acts["Talk"], "talk", key("toggle"), "Start talking (or stop Jarvis)")
+    nice.item(type_action, "type", key("type"), "A box for typing commands instead of speaking")
+    nice.item(wake, "wake", "", "Listen for “Hey Jarvis”")
+    nice.item(silent_action, "silent", "", "Answers only as text, no voice on the PC")
+    nice.item(acts["New conversation"], "new", "", "Forget the current conversation")
+    nice.section("Display")
+    nice.item(acts["Show / hide"], "show", key("show_window"))
+    nice.item(text_action, "text", "", "Status, what you said and the answer under the orb")
+    nice.item(hud_action, "hud", key("hud"), "Clock, weather, schedule, calls and system on the screen edge")
+    nice.item(video_action, "video", "", "Jarvis sees you through the webcam")
+    nice.section("Personality")
+    nice.item(mode_actions["jarvis"], "", "", "The usual butler")
+    nice.item(mode_actions["girlfriend"], "", "", "Sweet, affectionate and flirty; female voice")
+    nice.item(mode_actions["private"], "", "", "No butler manners, no lectures, plays along with roleplay; "
+                                                    "PC actions run without asking (the block list still applies)")
+    nice.item(female_action, "", "", "Use a female voice in every mode")
+    nice.section("Modes")
+    nice.item(sec_action, "security", "", "Lock the PC when you leave; photo alert if someone else uses it")
+    nice.item(busy_action, "busy", "", "Jarvis answers your WhatsApp calls and takes a message")
+    call_head = nice.section("Live call")
+    nice.item(wa_talk, "mic")
+    nice.item(wa_take, "takeover")
+    nice.item(wa_end, "hangup")
+    call_head.setVisible(False)
+    bus.wa_call.connect(lambda st: call_head.setVisible(bool(st.get("active"))))
+    nice.section("Setup")
+    nice.item(acts["Connect phone…"], "phone", "", "Pair your phone (QR code)")
+    nice.item(acts["Connect browser…"], "", "", "Let Jarvis use Chrome / Edge without your mouse")
+    nice.item(acts["Train my voice…"], "voice")
+    nice.item(acts["Train my face…"], "face")
+    nice.item(cfg_action, "config")
+    nice.item(hist_action, "history")
+    nice.item(logs_action, "logs")
+    nice.addSeparator()
+    nice.item(restart_action, "", "", "Restart Jarvis (loads changes to its code)")
+    nice.item(quit_action, "quit")
+    status_text = {"idle": ("Online · say “Hey Jarvis”", "#2bffb8"), "listening": ("Listening…", "#00e5ff"),
+                   "thinking": ("Thinking…", "#b36bff"), "speaking": ("Speaking…", "#4d8bff"),
+                   "confirm": ("Waiting for your OK", "#ffb02e"), "loading": ("Starting up…", "#8794ad")}
+    bus.state_changed.connect(lambda s: nice.set_status(*status_text.get(s, (s.title(), "#8794ad"))))
+    nice.set_status(*status_text["loading"])
+    plain_menu, menu = menu, nice                    # keep the owner of the actions alive
+
+    def on_mode(mode: str):
+        for k, a in mode_actions.items():
+            a.blockSignals(True)
+            a.setChecked(k == mode)
+            a.blockSignals(False)
+        settings.setValue("mode", mode)
+        window.orb.set_theme(mode)
+        nice.set_theme(mode)
+        hud.set_theme(mode)
+        tray.setToolTip(cfg.assistant_name + {"girlfriend": " · girlfriend mode", "private": " · PRIVATE MODE"}.get(mode, ""))
+    bus.mode_changed.connect(on_mode)
+    saved_mode = settings.value("mode", "jarvis", type=str)
+    on_mode(saved_mode)
+    orch.set_mode(saved_mode)
     tray.setContextMenu(menu)
     tray.activated.connect(lambda r: window.toggle_visible() if r == QSystemTrayIcon.Trigger else None)
     tray.show()

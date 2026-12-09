@@ -137,6 +137,123 @@ def _press(el):
         win32api.SetCursorPos(pos)              # put the user's mouse back where it was
 
 
+BACKGROUND = True    # whatsapp.background: work behind the user's windows (set from config by the tools)
+
+
+def _post_click(w, el) -> None:
+    """Click an element with a window message: no cursor move, no focus change, WhatsApp stays behind."""
+    import win32api
+    import win32con
+    import win32gui
+    r = el.rectangle()
+    cx, cy = win32gui.ScreenToClient(w.handle, ((r.left + r.right) // 2, (r.top + r.bottom) // 2))
+    lp = win32api.MAKELONG(cx & 0xFFFF, cy & 0xFFFF)
+    win32gui.PostMessage(w.handle, win32con.WM_MOUSEMOVE, 0, lp)
+    win32gui.PostMessage(w.handle, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp)
+    win32gui.PostMessage(w.handle, win32con.WM_LBUTTONUP, 0, lp)
+
+
+class _Ghost:
+    """For the few steps that need the keyboard (typing a message): make the WhatsApp window fully transparent,
+    give it focus for a moment, then put back the user's window, mouse position and clipboard and send WhatsApp
+    to the back. The screen doesn't change; the user only loses the keyboard for about a second."""
+
+    def __init__(self, w):
+        self.w = w
+
+    def __enter__(self):
+        import win32api
+        import win32con
+        import win32gui
+        self.fg = win32gui.GetForegroundWindow()
+        self.cursor = win32api.GetCursorPos()
+        self.clip = _get_clipboard()
+        self.ex = win32gui.GetWindowLong(self.w.handle, win32con.GWL_EXSTYLE)
+        self.was_fg = self.fg == self.w.handle
+        if BACKGROUND and not self.was_fg:
+            win32gui.SetWindowLong(self.w.handle, win32con.GWL_EXSTYLE, self.ex | win32con.WS_EX_LAYERED)
+            win32gui.SetLayeredWindowAttributes(self.w.handle, 0, 0, win32con.LWA_ALPHA)
+        self.w.set_focus()
+        return self
+
+    def __exit__(self, *exc):
+        import win32api
+        import win32con
+        import win32gui
+        from pywinauto.controls.hwndwrapper import HwndWrapper
+        if not BACKGROUND or self.was_fg:
+            return False
+        try:
+            if self.fg and win32gui.IsWindow(self.fg):
+                HwndWrapper(self.fg).set_focus()
+        except Exception:
+            log.debug("couldn't give the focus back", exc_info=True)
+        try:
+            win32api.SetCursorPos(self.cursor)
+            win32gui.SetWindowPos(self.w.handle, win32con.HWND_BOTTOM, 0, 0, 0, 0,
+                                  win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE)
+        finally:
+            win32gui.SetLayeredWindowAttributes(self.w.handle, 0, 255, win32con.LWA_ALPHA)
+            win32gui.SetWindowLong(self.w.handle, win32con.GWL_EXSTYLE, self.ex)
+            if self.clip is not None:
+                _set_clipboard(self.clip)
+        return False
+
+
+def _send_back(win, user_fg: int | None = None):
+    """A WhatsApp window (a call that just opened) jumped in front: put it behind and refocus the user's window."""
+    import win32con
+    import win32gui
+    from pywinauto.controls.hwndwrapper import HwndWrapper
+    if not BACKGROUND or win is None:
+        return
+    try:
+        win32gui.SetWindowPos(win.handle, win32con.HWND_BOTTOM, 0, 0, 0, 0,
+                              win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE)
+        if user_fg and win32gui.IsWindow(user_fg) and win32gui.GetForegroundWindow() != user_fg:
+            HwndWrapper(user_fg).set_focus()
+    except Exception:
+        log.debug("couldn't send the WhatsApp window back", exc_info=True)
+
+
+def _user_window() -> int | None:
+    """The window the user is working in (not WhatsApp)."""
+    import win32gui
+    h = win32gui.GetForegroundWindow()
+    try:
+        from pywinauto.controls.hwndwrapper import HwndWrapper
+        return None if _is_wa(HwndWrapper(h)) else h
+    except Exception:
+        return h
+
+
+def _get_clipboard():
+    import win32clipboard
+    try:
+        win32clipboard.OpenClipboard()
+        try:
+            if win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_UNICODETEXT):
+                return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        pass
+    return None
+
+
+def _set_clipboard(text: str):
+    import win32clipboard
+    try:
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        pass
+
+
 def _texts(w) -> list[str]:
     out = []
     try:
@@ -168,15 +285,21 @@ def _paste_text(text: str):
     send_keys("^v")
 
 
+_CHAT_HEADER = ("Contact info ", "Group info ", "Kişi bilgisi ", "Grup bilgisi ")
+
+
 def _open_chat(target: str) -> str:
     """Open the chat for a name or phone number; returns the name WhatsApp shows for it."""
     from pywinauto.keyboard import send_keys
     w = _main_window()
-    w.set_focus()
+    if not BACKGROUND:
+        w.set_focus()
     digits = re.sub(r"[^\d]", "", target)
     if len(digits) >= 8 and re.fullmatch(r"[\d\s+()\-]+", target.strip()):
+        user_fg = _user_window()
         os.startfile(f"whatsapp://send?phone={digits}")
         time.sleep(3)
+        _send_back(_main_window(), user_fg)
     else:
         search = None
         for _ in range(4):                          # the chat list is rebuilt lazily after settings
@@ -189,20 +312,33 @@ def _open_chat(target: str) -> str:
             time.sleep(0.8)
         if search is None:
             raise ToolError("Couldn't find WhatsApp's search box.")
-        search.click_input()
-        send_keys("^a{BACKSPACE}")
-        _paste_text(target)
-        time.sleep(1.8)
-        send_keys("{ENTER}")
-        time.sleep(1.5)
-    prefixes = ("Contact info ", "Group info ", "Kişi bilgisi ", "Grup bilgisi ")
+        with _Ghost(w):
+            search.set_focus()
+            send_keys("^a{BACKSPACE}")
+            _paste_text(target)
+            time.sleep(1.6)
+            send_keys("{ENTER}")
+            time.sleep(0.3)
+        time.sleep(1.2)
+    prefixes =("Contact info ", "Group info ", "Kişi bilgisi ", "Grup bilgisi ")
     for _ in range(4):
         b = _find(_main_window(), "Button", lambda n: n.startswith(prefixes))
         if b is not None:
             t = b.window_text() or ""
+            _clear_search()                  # back to the normal chat list (the inbox watcher reads it)
             return next(t[len(p):].strip() for p in prefixes if t.startswith(p))
         time.sleep(0.7)
+    _clear_search()
     raise ToolError(f"Couldn't open a WhatsApp chat for {target!r}.")
+
+
+def _clear_search():
+    try:
+        edits = [e for e in _find_all(_main_window(), "Edit") if e.rectangle().height() > 0]
+        if edits:
+            min(edits, key=lambda e: (e.rectangle().top, e.rectangle().left)).iface_value.SetValue("")
+    except Exception:
+        log.debug("couldn't clear WhatsApp's search box", exc_info=True)
 
 
 # ---------------------------------------------------------------- WhatsApp microphone switching
@@ -236,7 +372,8 @@ def _mic_button(w):
 
 def _open_av_settings():
     w = _main_window()
-    w.set_focus()
+    if not BACKGROUND:
+        w.set_focus()
     btn = _mic_button(w)
     if btn is not None:
         return btn
@@ -322,7 +459,8 @@ def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
             if option is not None:
                 break
         if option is None:
-            send_keys("{ESC}")
+            with _Ghost(_main_window()):
+                send_keys("{ESC}")
             raise ToolError(f"WhatsApp has no microphone called '{wanted}'.")
         _press(option)
         time.sleep(0.8)
@@ -445,7 +583,8 @@ def _add_to_call(main_handle: int, names: list[str]) -> tuple[list[str], list[st
         return added, list(names)
     for name in names:
         try:
-            cw.set_focus()
+            if not BACKGROUND:
+                cw.set_focus()
             edit = next(iter(_find_all(cw, "Edit")), None)
             if edit is None:
                 btn = _find_named(cw, "Button", _ADD_PEOPLE)
@@ -459,11 +598,21 @@ def _add_to_call(main_handle: int, names: list[str]) -> tuple[list[str], list[st
             if edit is None:
                 missing.append(name)
                 continue
-            edit.click_input()
-            send_keys("^a{BACKSPACE}")
-            _paste_text(name)
-            time.sleep(1.5)
-            items = [i for i in _find_all(cw, "ListItem", lambda n: bool(n)) if i.rectangle().top > 0]
+            items = []
+            if BACKGROUND:
+                try:
+                    edit.iface_value.SetValue(name)         # no focus needed
+                    time.sleep(1.5)
+                    items = [i for i in _find_all(cw, "ListItem", lambda n: bool(n)) if i.rectangle().top > 0]
+                except Exception:
+                    items = []
+            if not items:
+                with _Ghost(cw):
+                    edit.set_focus()
+                    send_keys("^a{BACKSPACE}")
+                    _paste_text(name)
+                    time.sleep(1.5)
+                items = [i for i in _find_all(cw, "ListItem", lambda n: bool(n)) if i.rectangle().top > 0]
             key = normalize(name)
             best, score = None, 0.0
             for it in items:
@@ -476,7 +625,10 @@ def _add_to_call(main_handle: int, names: list[str]) -> tuple[list[str], list[st
                 missing.append(name)
                 continue
             shown = best.window_text()
-            best.click_input()
+            if BACKGROUND:
+                _post_click(cw, best)
+            else:
+                best.click_input()
             time.sleep(1.0)
             for w in _windows():                       # some versions ask to confirm
                 ok = _find_named(w, "Button", _ADD_CONFIRM)
@@ -489,7 +641,8 @@ def _add_to_call(main_handle: int, names: list[str]) -> tuple[list[str], list[st
         except Exception:
             log.warning("couldn't add %r to the call", name, exc_info=True)
             missing.append(name)
-    send_keys("{ESC}")                                   # close the people panel
+    with _Ghost(cw):                                     # close the people panel (not the user's window)
+        send_keys("{ESC}")
     return added, missing
 
 
@@ -503,11 +656,13 @@ def send_message(target: str, text: str) -> str:
         if not edits:
             raise ToolError("Couldn't find WhatsApp's message box.")
         box = max(edits, key=lambda e: e.rectangle().top)          # the compose box is at the bottom
-        box.click_input()
-        _paste_text(text)
-        time.sleep(0.4)
-        send_keys("{ENTER}")
-        time.sleep(0.8)
+        with _Ghost(w):                    # invisible for ~1 s; the user's window, mouse and clipboard come back
+            box.set_focus()
+            send_keys("^a{BACKSPACE}")
+            _paste_text(text)
+            time.sleep(0.4)
+            send_keys("{ENTER}")
+            time.sleep(0.6)
         return shown
 
 
@@ -1017,7 +1172,13 @@ async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=Non
     if call_btn is None:
         raise ToolError("Couldn't find WhatsApp's voice call button for this chat.")
     status(f"Calling {shown}…")
+    user_fg = _user_window()
     await asyncio.to_thread(_press, call_btn)
+
+    async def keep_behind():                           # the call window pops up in front: send it back
+        cw0 = await asyncio.to_thread(_wait_call_window, main.handle, 8.0)
+        _send_back(cw0, user_fg)
+    asyncio.ensure_future(keep_behind())
     ctx.audit.write(tool="whatsapp_call", args={"contact": shown, "script": script}, decision="approved")
     monitor = PhoneMonitor.for_ctx(ctx)                # the user listens in from their phone
     if monitor is not None:
@@ -1032,6 +1193,7 @@ async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=Non
 
     try:
         result, cw = await asyncio.to_thread(_wait_for_answer, main.handle, float(wcfg.get("ring_timeout_s", 45)))
+        _send_back(cw, user_fg)
         if result != "answered":
             return f"{shown} didn't answer the WhatsApp call ({result.replace('_', ' ')}).{group_note}"
         await asyncio.sleep(float(wcfg.get("answer_delay_s", 0.4)))   # audio path needs a moment to open

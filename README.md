@@ -173,6 +173,11 @@ and you're told). WhatsApp Desktop itself can't schedule calls, so Jarvis does i
 - If the person on the call says "Hey Jarvis", they get the floor: Jarvis chats and answers their questions, but they have no authority. It does nothing for them except talk, refuses orders in one friendly sentence and tells you about it afterwards.
 - If Jarvis is closed in the middle of a call, WhatsApp's microphone is put back the next time it starts.
 
+### Incoming messages and calls
+
+- **New messages:** Jarvis notices new WhatsApp messages from the chat list (it doesn't open the chat, so nothing is marked read) and reads them out when it's free: "New WhatsApp message from Deniz: …". Say "reply: see you at eight" and it sends that after you approve the exact text. Muted chats and groups stay quiet (`whatsapp.incoming.groups`, `ignore`). Message text is only read out; it never reaches the model as instructions.
+- **Busy mode** (tray, or "Jarvis, I'm busy"): Jarvis answers your incoming WhatsApp calls after a few rings. It says you can't come to the phone, takes a message, and tells you who called and what they wanted. You can join in or take over from the phone. While busy mode is on, WhatsApp's microphone is Jarvis's cable; turning it off gives you yours back.
+
 ## Personality and languages
 
 `persona.style` picks how Jarvis behaves: `butler` (J.A.R.V.I.S.-style, "sir" / "efendim"), `friend`, `professional`,
@@ -196,6 +201,12 @@ Jarvis then labels you by name and anyone else as unknown, and it won't share yo
 someone it doesn't recognize when you aren't in view. Face detection and recognition run locally (OpenCV
 YuNet + SFace, downloaded to `models/` on first use). The profile stays in `data/face_profile.npz`. Webcam
 frames are sent to Claude only during a video conversation or a requested look, the same way screenshots are.
+
+## Background tasks, security mode and the HUD
+
+- **Background tasks:** "Research the best laptops under 15,000 TL and tell me when you're done" runs on its own (web search and reading only) while you keep talking. When it's done, Jarvis says the answer in a sentence or two and shows the full result with sources. "What are you working on?" lists the tasks, and you can cancel one. Settings are under `background:`.
+- **Security mode** (tray, or "security mode on"): needs your face profile. When you leave the desk the PC locks (`security.lock_after_s`). If someone else sits at it while you're away, a photo is saved in `data/security/` and sent to the phone app (when it's open), at most once a minute.
+- **HUD panels** (tray "HUD panels", `Ctrl+Alt+U`, or "show/hide the HUD"): translucent panels on the screen edge with the clock, weather (set `hud.city`; only the city name is sent, to open-meteo.com), what's scheduled, an active call, background tasks, the latest message, Jarvis's modes, and CPU / RAM / battery. Clicks go through it, it's left out of Jarvis's screenshots, and it remembers whether it was shown.
 
 ## Screen understanding
 
@@ -290,3 +301,49 @@ to the multilingual `small` model (downloaded once, ~480 MB); for better Turkish
   raise `audio.silence_ms` or use the hotkey to finish speaking.
 - Alt+Space is also the shortcut for PowerToys Run and window menus. If Jarvis can't register it, a tray
   message tells you; pick another key in `config.yaml`.
+
+## Personality modes and the female voice
+
+Right-click the orb (or the tray icon) → **Personality**, or just say it ("girlfriend mode", "private mode",
+"normal mode"; in Turkish "kız arkadaş modu", "özel mod", "normal moda dön"):
+
+- **Jarvis**: the persona from `config.yaml`.
+- **Girlfriend mode**: affectionate, playful and flirty, with a female voice. The orb, menu and HUD turn pink.
+- **Private mode**: no butler manners, no lectures, plays along with roleplay; PC actions run without asking.
+  The block list still applies, and WhatsApp calls and messages still ask first. The orb, menu and HUD turn
+  red and black.
+- **Female voice**: a female voice in every mode (`tts.female_voices`).
+
+## Watching builds and scripts, git
+
+"Run the build and tell me when it's done" runs the command in the background and tells you when it ends or
+fails, with the end of its output. "Tell me when Blender closes" watches a running program. Jarvis can also
+check `git status`, diffs and logs; commit, push and pull ask for your OK first.
+
+## Using your browser without the mouse
+
+Right-click Jarvis → Setup → **Connect browser…** and follow the three steps (load `browser_extension/` in
+Chrome or Edge, paste the pairing code). Then "open the weather site and tell me tomorrow's forecast" or "fill the
+search on this page with …" work through the page itself: new tabs open in the background, your mouse and
+screen are never touched. Jarvis never fills passwords, card numbers or codes. Clicking and typing ask first;
+buying, paying, deleting or sending always asks, even in private mode. The bridge listens only on this PC
+(`127.0.0.1:18766`) and only accepts the extension with the pairing code.
+
+## WhatsApp in the background
+
+`whatsapp.background: true` (default): Jarvis drives WhatsApp behind your windows. Buttons are pressed through
+UI Automation, your mouse never moves, and call windows are sent to the back. For the moments it has to type
+(searching a chat, writing a message), WhatsApp turns fully transparent for about a second and your window,
+mouse position and clipboard are put back afterwards. Your screen doesn't change; only the keyboard is busy
+for that second.
+
+## Self-repair and lessons
+
+Say "fix yourself" (or "the build notification never comes, fix it"). Jarvis reads its logs and code with
+Claude, explains what's wrong and shows the exact change, and changes nothing until you say yes, in every mode.
+After the change it checks that everything still compiles and loads, and puts everything back if it doesn't.
+Originals are kept in `data/self_improve/`; "undo your last fix" restores them. Then "restart" (or the menu's
+Restart) loads the new code. It never edits `.env`, `config.yaml`, your data, or the safety code.
+
+Jarvis also keeps lessons from past mistakes in `data/lessons.md` (each one asks for your OK) and follows them
+from the next conversation on. At startup it tells you when new errors were logged since last time.

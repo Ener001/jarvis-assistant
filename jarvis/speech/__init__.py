@@ -44,10 +44,20 @@ def make_stt(cfg, lang, extra_langs=()) -> STT:
     raise ValueError(f"unknown STT engine {cfg.stt.engine!r}")
 
 
-def make_tts(cfg, lang, extra_langs=()) -> TTS:
-    """tts.voice applies to the main language; other languages use their language pack's voice."""
+FEMALE_VOICES = {"en": "en-US-AvaMultilingualNeural", "tr": "tr-TR-EmelNeural"}
+
+
+def female_voices(cfg) -> dict:
+    return {**FEMALE_VOICES, **dict(cfg.tts.get("female_voices") or {})}
+
+
+def make_tts(cfg, lang, extra_langs=(), female: bool = False) -> TTS:
+    """tts.voice applies to the main language; other languages use their language pack's voice.
+    female=True: the female voice for every language (tts.female_voices)."""
     voices = dict(cfg.tts.get("voices") or {})          # per-language override, e.g. {tr: tr-TR-EmelNeural}
-    main_voice = lang.edge_voice if cfg.tts.voice == "auto" else cfg.tts.voice
+    if female:
+        voices.update(female_voices(cfg))
+    main_voice = lang.edge_voice if cfg.tts.voice == "auto" or female else cfg.tts.voice
     main_voice = voices.get(lang.stt_language, main_voice)
     if not extra_langs:
         return _tts_engine(cfg, lang, main_voice)

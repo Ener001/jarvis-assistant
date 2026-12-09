@@ -69,6 +69,8 @@ class Orchestrator:
         self._task: asyncio.Task | None = None
         self._confirm_future: asyncio.Future | None = None
         self._ack_pcm = None   # pre-generated "Online." reply played on every wake
+        self.mode = "jarvis"   # personality: jarvis | girlfriend | private
+        self.female_voice = False
         self._thread: threading.Thread | None = None
         self.remote = None          # RemoteServer (phone calls), if enabled
         self.call = None            # the phone currently in a call
@@ -91,6 +93,60 @@ class Orchestrator:
     def set_wake_enabled(self, on: bool):
         self._call(self._set_wake, on)
 
+    def set_security(self, on: bool):
+        def go():
+            async def run():
+                msg = await self.guard.set_on(bool(on))
+                if bool(on) != self.guard.on:            # couldn't switch: say why
+                    self.bus.notify.emit("Security", msg)
+                    self.bus.security_changed.emit(self.guard.on)
+            asyncio.create_task(run())
+        self._call(go)
+
+    def set_busy(self, on: bool):
+        """Busy mode (tray): Jarvis answers incoming WhatsApp calls and takes messages."""
+        self._busy_wanted = bool(on)
+
+        def go():
+            ans = getattr(self, "call_answerer", None)
+            if ans is not None:
+                asyncio.create_task(ans.set_busy(bool(on)))
+        self._call(go)
+
+    def _on_background_done(self, t: dict):
+        ok = t["status"] == "done"
+        self.bus.notify.emit("Background task", (t["summary"] or t["status"])[:200])
+        if ok and t["result"]:
+            self.bus.response.emit(f"**{t['task'][:120]}**\n\n{t['result']}")   # full result in the window / phone
+            self.bus.show_window.emit()
+        note = self.lang.t("bg_done" if ok else "bg_failed", text=t["summary"])
+        if getattr(self, "silent", False):
+            return
+        if self.state == State.IDLE:
+            self.speaker.say(note)
+        else:
+            self._notes.append(note)                 # said when the current turn is over
+
+    def _error_hint(self):
+        """At startup: if new errors were logged since last time, offer to look at them (tray note)."""
+        try:
+            from .self_improve import new_problem_count
+            n = new_problem_count()
+        except Exception:
+            log.debug("log review failed", exc_info=True)
+            return
+        if n:
+            self.bus.notify.emit("Jarvis", f"I logged {n} error(s) since last time. Say \"fix yourself\" and I'll "
+                                           "look into it (I'll ask before changing anything).")
+
+    def announce_call_note(self, caller: str, outcome: str):
+        """After Jarvis answered a call for the user: say who called and the message (when free)."""
+        if len(outcome) > 300:
+            outcome = outcome[:300].rsplit(" ", 1)[0] + "…"
+        if self.state == State.IDLE and not getattr(self, "silent", False):
+            # spoken as is, never sent to the model: the caller's words can't instruct Jarvis
+            self.speaker.say(self.lang.t("wa_call_note", name=caller, text=outcome))
+
     def set_silent(self, on: bool):
         """Silent mode: answers are shown as text only, nothing is spoken on the PC (phone calls still are)."""
         self.silent = bool(on)
@@ -106,7 +162,15 @@ class Orchestrator:
     async def _set_video(self, on: bool, announce: bool = False):
         from . import vision
         ccfg = self.cfg.get("camera") or {}
-        if on and (self.camera is None or not self.camera.running):
+        guard = getattr(self, "guard", None)
+        if on and (self.camera is None or not self.camera.running) and guard is not None and guard.cam is not None                 and guard.cam.running:
+            self.camera = guard.cam                      # security mode already has the camera open: share it
+            self.ctx.extra["camera"] = guard.cam
+            self.bus.video_changed.emit(True)
+            log.info("video conversation on (camera shared with security mode)")
+            if announce:
+                await self._say_and_wait(self.lang.t("camera_on", name=""))
+        elif on and (self.camera is None or not self.camera.running):
             cam = vision.Camera(int(ccfg.get("index", 0)), ccfg.get("owner_threshold"))
             cam.faceid = self.ctx.extra.get("faceid")
             cam.start()
@@ -133,7 +197,8 @@ class Orchestrator:
         elif not on and self.camera is not None:
             cam, self.camera = self.camera, None
             self.ctx.extra.pop("camera", None)
-            await asyncio.to_thread(cam.stop)
+            if not (guard is not None and guard.on and guard.cam is cam):   # security mode still needs it
+                await asyncio.to_thread(cam.stop)
             self.bus.video_changed.emit(False)
             log.info("video conversation off")
             if announce:
@@ -147,6 +212,69 @@ class Orchestrator:
     _VIDEO_OFF = re.compile(r"kamera(yı|yi|ı|i)?\s*(kapat|kapa)|görüntü(yü|yu)?\s*kapat|"
                             r"(görüntülü|goruntulu|video)\s*\w*\s*(bitir|kapat|kapa|sonlandır)|"
                             r"(turn off|close|stop)\s*(the\s*)?(camera|webcam|video)")
+
+    # ------------------------------------------------------------ personality modes and voice
+    _MODE_RE = [
+        ("girlfriend", re.compile(r"(kız\s*arkadaş|kiz\s*arkadas|sevgili)\s*mod|girlfriend\s*mode")),
+        ("private", re.compile(r"(özel|ozel|gizli|private)\s*mod|private\s*mode")),
+        ("jarvis", re.compile(r"(normal|jarvis|butler|uşak|usak)\s*mod|(normal|jarvis|butler)\s*mode|"
+                              r"normale\s*dön")),
+    ]
+
+    def _female_now(self) -> bool:
+        return bool(getattr(self, "female_voice", False)) or getattr(self, "mode", "jarvis") == "girlfriend"
+
+    def set_mode(self, mode: str):
+        """Thread-safe: tray / voice. jarvis | girlfriend | private."""
+        if not hasattr(self, "agent"):
+            self.mode = mode                         # before startup: applied once the agent exists
+        self._call(lambda: asyncio.ensure_future(self._set_mode(mode)))
+
+    def set_female_voice(self, on: bool):
+        self.female_voice = bool(on)
+        if hasattr(self, "speaker"):
+            self._call(lambda: asyncio.ensure_future(self._apply_voice()))
+
+    async def _set_mode(self, mode: str, announce: bool = False):
+        from .llm import MODES
+        if mode not in MODES:
+            return
+        self.mode = mode
+        if hasattr(self, "ctx"):
+            self.ctx.extra["mode"] = mode
+        if hasattr(self, "agent") and hasattr(self.agent, "set_mode"):
+            self.agent.set_mode(mode)
+        log.info("mode: %s", mode)
+        self.bus.mode_changed.emit(mode)
+        if hasattr(self, "speaker"):
+            await self._apply_voice()
+            if announce:
+                await self._say_and_wait(self.lang.t(f"mode_{mode}"))
+
+    async def _apply_voice(self):
+        """Rebuild the TTS voices (female / male) and the pre-made wake reply."""
+        female = self._female_now()
+        if hasattr(self, "ctx"):
+            self.ctx.extra["female_voice"] = female
+        tts = make_tts(self.cfg, self.main_lang, self.extra_langs, female)
+        if hasattr(tts, "engines"):
+            tts.language = self.lang.stt_language
+        self.speaker.tts = tts
+        text = (self.cfg.audio.get("wake_ack") or "").strip()
+        if text:
+            try:
+                self._ack_pcm = await tts.synthesize(text)
+            except Exception:
+                log.warning("couldn't re-make the wake reply", exc_info=True)
+
+    def _mode_switch(self, text: str) -> str | None:
+        if len(text.split()) > 7:
+            return None
+        low = text.casefold().replace("i̇", "i")
+        for mode, pat in self._MODE_RE:
+            if pat.search(low):
+                return mode
+        return None
 
     def _video_switch(self, text: str) -> bool | None:
         if len(text.split()) > 7:
@@ -178,7 +306,8 @@ class Orchestrator:
         self.audit = AuditLog(LOG_DIR / "actions.jsonl", cfg.safety.audit_log)
         self.player = Player(cfg.audio.output_device, on_level=self.bus.speak_level.emit)
         self.player.muted = getattr(self, "silent", False)
-        self.speaker = Speaker(make_tts(cfg, self.lang, self.extra_langs), self.player, on_start=self._on_speech_start)
+        self.speaker = Speaker(make_tts(cfg, self.lang, self.extra_langs, self._female_now()), self.player,
+                               on_start=self._on_speech_start)
         self.speaker.start()
         self.registry = load_builtin_tools()
         agent_lang = self.lang
@@ -191,6 +320,16 @@ class Orchestrator:
         self.ctx = ToolContext(cfg=cfg, bus=self.bus, audit=self.audit, confirm=self._confirm)
         self.stt = make_stt(cfg, self.lang, self.extra_langs)
         self.ctx.extra["stt"] = self.stt      # tools that transcribe audio (e.g. WhatsApp replies)
+        self.ctx.extra["mode"] = getattr(self, "mode", "jarvis")
+        self.ctx.extra["female_voice"] = self._female_now()
+        if self.ctx.extra["mode"] != "jarvis":
+            self.agent.set_mode(self.ctx.extra["mode"])
+        self.ctx.extra["on_background_done"] = lambda t: self._call(self._on_background_done, t)
+        self.ctx.extra["restart"] = self.bus.restart_requested.emit
+        self.ctx.extra["orch"] = self
+        from .security import Guard
+        self.guard = Guard(self)
+        self._notes: list[str] = []           # things to say once Jarvis is free (finished background tasks)
         self.camera = None                    # vision.Camera while a video conversation is on
         self.router = AudioRouter(cfg.audio.input_device, on_level=self._on_mic_level)
         self.router.on_wake = lambda: self.trigger("wake")
@@ -229,13 +368,29 @@ class Orchestrator:
         self.ctx.extra["scheduler"] = self.scheduler
         self._scheduler_task = asyncio.create_task(self.scheduler.loop())
         if (self.cfg.get("whatsapp") or {}).get("enabled", True):
+            from .tools import whatsapp as _wa
             from .tools.whatsapp import restore_mic_after_crash
+            _wa.BACKGROUND = bool((self.cfg.get("whatsapp") or {}).get("background", True))
             asyncio.get_running_loop().run_in_executor(None, restore_mic_after_crash)
+            inc = (self.cfg.get("whatsapp") or {}).get("incoming") or {}
+            if inc.get("messages", True):
+                from .tools.whatsapp_inbox import InboxWatcher
+                self._inbox = InboxWatcher(lambda m: self._call(self._on_wa_message, m),
+                                           float(inc.get("poll_s", 4)), bool(inc.get("groups", False)),
+                                           list(inc.get("ignore") or [])).start()
+            from .tools.whatsapp_incoming import CallAnswerer
+            self.call_answerer = CallAnswerer(self)
+            self.ctx.extra["call_answerer"] = self.call_answerer
+            if getattr(self, "_busy_wanted", False):
+                asyncio.create_task(self.call_answerer.set_busy(True))
         self.set_state(State.IDLE)
         self.speaker.say(self.lang.t("ready"))
+        asyncio.get_running_loop().run_in_executor(None, self._error_hint)
         await self._stop.wait()
         if self.remote:
             await self.remote.stop()
+        if getattr(self, "browser", None):
+            await self.browser.stop()
         if self.camera is not None:
             await asyncio.to_thread(self.camera.stop)
         self.router.stop()
@@ -281,6 +436,8 @@ class Orchestrator:
         if pack is None:
             return
         self.lang = pack
+        if hasattr(self, "ctx"):
+            self.ctx.extra["language_name"] = pack.name
         tts = self.speaker.tts
         if hasattr(tts, "engines"):
             tts.language = code
@@ -347,7 +504,17 @@ class Orchestrator:
     def _is_no(self, text: str) -> bool:
         return any(p.is_no(text) for p in self.langs.values())
 
+    async def _start_browser(self):
+        try:
+            from .browser_bridge import BrowserBridge
+            self.browser = BrowserBridge(int((self.cfg.get("browser") or {}).get("port", 18766)))
+            await self.browser.start()
+            self.ctx.extra["browser"] = self.browser
+        except Exception:
+            log.exception("browser bridge failed to start")
+
     async def _start_remote(self):
+        await self._start_browser()
         if not (self.cfg.get("remote") or {}).get("enabled", False):
             return
         try:
@@ -383,6 +550,22 @@ class Orchestrator:
             self.trigger("remote", prompt=f"[Automatic note, not from the user: the {job['kind']} you scheduled "
                                           f"for {job['when']} has just run. Tell me the result in one or two "
                                           f"sentences.] Result: {result}")
+
+    # ------------------------------------------------------------ incoming WhatsApp messages
+    def _on_wa_message(self, m: dict):
+        """A new WhatsApp message: tray/phone notification, and read it out when Jarvis is free."""
+        inc = (self.cfg.get("whatsapp") or {}).get("incoming") or {}
+        name, text = m["name"], (m["text"] or "").strip()
+        if len(text) > 220:
+            text = text[:220].rsplit(" ", 1)[0] + "…"
+        self.bus.notify.emit("WhatsApp", f"{name}: {text}" if text else name)
+        from .tools.whatsapp import RELAY
+        busy = self.state != State.IDLE or RELAY.active or getattr(self, "silent", False)
+        if not inc.get("announce", True) or busy:
+            return                                   # shown only; "any new messages?" reads them later
+        key = "wa_message_group" if m.get("group") else "wa_message"
+        # spoken as is: the text never goes to the model here, so it can't instruct Jarvis
+        self.speaker.say(self.lang.t(key, name=name, text=text or self.lang.t("wa_no_preview")))
 
     # ------------------------------------------------------------ phone calls (engine loop)
     def remote_begin(self, client):
@@ -425,6 +608,10 @@ class Orchestrator:
     def set_state(self, state: State):
         self.state = state
         self.bus.state_changed.emit(state.value)
+        if state == State.IDLE and getattr(self, "_notes", None) and not getattr(self, "silent", False):
+            for n in self._notes:
+                self.speaker.say(n)
+            self._notes.clear()
         if not hasattr(self, "router"):
             return
         if state == State.IDLE:
@@ -526,8 +713,12 @@ class Orchestrator:
             self.bus.response.emit("")
             self.bus.status.emit("")
             self.set_state(State.THINKING)
-            video = self._video_switch(text)
-            if video is not None:
+            mode = self._mode_switch(text)
+            video = self._video_switch(text) if mode is None else None
+            if mode is not None:
+                await self._set_mode(mode, announce=True)
+                self._write_history(text, f"(mode: {mode})")
+            elif video is not None:
                 await self._set_video(video, announce=True)
                 self._write_history(text, f"(video conversation {'on' if video else 'off'})")
             elif await self._run_custom_command(text):

@@ -8,6 +8,7 @@ import time
 
 import anthropic
 
+from ..self_improve import lessons_prompt
 from . import SYSTEM_PROMPT, AgentCallbacks, AuthError, RefusedError, persona_text
 
 log = logging.getLogger(__name__)
@@ -23,14 +24,24 @@ class ClaudeAgent:
         self.system = [{
             "type": "text",
             "text": SYSTEM_PROMPT.format(name=cfg.assistant_name, reply_instruction=lang.reply_instruction,
-                                         persona=persona_text(cfg)),
+                                         persona=persona_text(cfg)) + lessons_prompt(),
             "cache_control": {"type": "ephemeral"},
         }]
         self.tools = registry.specs()
+        self.mode = "jarvis"
         self.messages: list[dict] = []
         self.last_activity = 0.0
 
     def reset(self):
+        self.messages = []
+
+    def set_mode(self, mode: str):
+        """Switch personality (jarvis / girlfriend / private). A new system prompt means a fresh conversation:
+        earlier thinking blocks are bound to the old one."""
+        self.mode = mode
+        self.system[0]["text"] = SYSTEM_PROMPT.format(name=self.cfg.assistant_name,
+                                                      reply_instruction=self.lang.reply_instruction,
+                                                      persona=persona_text(self.cfg, mode)) + lessons_prompt()
         self.messages = []
 
     def _maybe_expire(self):
