@@ -80,6 +80,8 @@ hotkeys:
     action: show_window             # show / hide toggle
   - keys: ctrl+alt+j
     action: hide                    # hide the orb (Jarvis keeps listening for "Hey Jarvis")
+  - keys: ctrl+alt+t
+    action: type                    # show / hide the box for typing commands instead of speaking
 
 screen:
   max_long_edge: 1568             # screenshot is downscaled to this before upload
@@ -102,6 +104,11 @@ whatsapp:
   ring_timeout_s: 45
   listen_on_phone: true           # on a phone call with Jarvis, hear its WhatsApp calls too (phone button "Hear calls")
   song_max_s: 300                 # longest song Jarvis plays into a call (seconds)
+  conversation:                   # Jarvis talks back and forth on calls and hangs up when it's done
+    model: claude-sonnet-5-5      # per-turn replies: fast matters on a call (~1.5 s); claude-opus-5-5 is slower
+    max_turns: 14
+    max_minutes: 8                # then it wraps up politely
+    pause_s: 1.2                  # how long they must pause before Jarvis answers
   reply_max_s: 25                 # listen this long at most for their answer
   contacts: {}                    # optional nicknames -> WhatsApp chat name or phone, e.g. {annem: "Anne", babam: "+905551112233"}
 

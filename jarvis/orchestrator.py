@@ -91,6 +91,14 @@ class Orchestrator:
     def set_wake_enabled(self, on: bool):
         self._call(self._set_wake, on)
 
+    def set_silent(self, on: bool):
+        """Silent mode: answers are shown as text only, nothing is spoken on the PC (phone calls still are)."""
+        self.silent = bool(on)
+        if getattr(self, "player", None) is not None:
+            self.player.muted = self.silent
+            if self.silent:
+                self.player.stop()
+
     def set_video(self, on: bool):
         """Video conversation on the PC: Jarvis sees you through the webcam (thread-safe)."""
         self._call(lambda: asyncio.ensure_future(self._set_video(on)))
@@ -169,6 +177,7 @@ class Orchestrator:
         self.set_state(State.LOADING)
         self.audit = AuditLog(LOG_DIR / "actions.jsonl", cfg.safety.audit_log)
         self.player = Player(cfg.audio.output_device, on_level=self.bus.speak_level.emit)
+        self.player.muted = getattr(self, "silent", False)
         self.speaker = Speaker(make_tts(cfg, self.lang, self.extra_langs), self.player, on_start=self._on_speech_start)
         self.speaker.start()
         self.registry = load_builtin_tools()
@@ -219,6 +228,9 @@ class Orchestrator:
         self.scheduler = Scheduler(self._run_scheduled, self.bus.notify.emit)
         self.ctx.extra["scheduler"] = self.scheduler
         self._scheduler_task = asyncio.create_task(self.scheduler.loop())
+        if (self.cfg.get("whatsapp") or {}).get("enabled", True):
+            from .tools.whatsapp import restore_mic_after_crash
+            asyncio.get_running_loop().run_in_executor(None, restore_mic_after_crash)
         self.set_state(State.IDLE)
         self.speaker.say(self.lang.t("ready"))
         await self._stop.wait()
@@ -361,7 +373,7 @@ class Orchestrator:
                 result = await wa.whatsapp_meeting(ctx, job["contacts"], job.get("title", ""))
             else:
                 result = await wa.whatsapp_call(ctx, job["contacts"][0], job.get("script", ""), True,
-                                                job.get("song", ""), 0, job["contacts"][1:])
+                                                job.get("song", ""), 0, job["contacts"][1:], job.get("goal", ""))
         except Exception as e:
             log.exception("scheduled job failed: %s", job)
             result = f"It failed: {e}"
@@ -376,6 +388,14 @@ class Orchestrator:
     def remote_begin(self, client):
         if self.call is not None and self.call is not client:
             self.remote_end(self.call)
+        from .tools.whatsapp import RELAY
+        if RELAY.active:
+            # Jarvis is on a WhatsApp call: the phone only joins to talk in it, don't cancel that call
+            self.call = client
+            self.player.remote = client
+            self.router.set_external(True)
+            log.info("phone call started (during a WhatsApp call)")
+            return
         if self.state in (State.THINKING, State.SPEAKING, State.CONFIRM, State.LISTENING):
             self._interrupt()
         self.call = client
@@ -448,6 +468,15 @@ class Orchestrator:
         self.ctx.fg_hwnd = screen.foreground_window()
         # "voice" = the caller already started talking: record straight away, no "Online."
         self._task = asyncio.create_task(self._interaction(prompt, with_screen, chime=source != "voice"))
+
+    def barge_in(self):
+        """Phone call: the user started talking while Jarvis was speaking. Stop and listen to them right away
+        (only while speaking, so a long tool run such as a WhatsApp call isn't cancelled by chatter)."""
+        if self.call is None or self.state != State.SPEAKING:
+            return
+        self._interrupt()
+        log.info("phone: user talked over Jarvis, listening")
+        self._task = asyncio.create_task(self._interaction(None, False, chime=False))
 
     def _interrupt(self):
         if self._task and not self._task.done():

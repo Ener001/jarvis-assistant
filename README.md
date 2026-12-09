@@ -66,6 +66,11 @@ Things to try: "Open Spotify", "Find the PDF I downloaded yesterday", "Which app
 "Minimize everything except VS Code", "Turn the volume down a bit", "What's this error?", "Type a polite reply
 saying I'll be late".
 
+### Typing instead of talking, and silent mode
+
+- **Type a command** (tray menu, or `Ctrl+Alt+T`) opens a small box: type and press Enter. Esc hides it; ↑/↓ recalls earlier commands. It reopens at startup if you left it open.
+- **Silent mode (text only, no voice)** in the tray menu: answers are only shown as text, nothing is spoken on the PC. Calls from your phone still get Jarvis's voice.
+
 ## Your voice only (voice profile)
 
 The stock "hey_jarvis" model is trained on synthetic American English and can miss accented
@@ -112,6 +117,8 @@ devices only, and every connection must carry the secret pairing key from the QR
 `remote: {enabled: false}`. Limits: the PC must be on with Jarvis running, and iPhones stop the
 microphone when the screen locks (the call screen keeps the screen awake).
 
+**Interrupting:** talk while Jarvis is speaking and it stops and listens to you (**🗣 Interrupt: on/off** button; tapping **Talk** while it speaks does the same). On the loudspeaker your voice has to be clearly louder than Jarvis's to count.
+
 ## Calling people on WhatsApp
 
 "Call mum on WhatsApp and tell her I'll be late for dinner" (or "Annemi WhatsApp'tan ara, akşam yemeğine geç
@@ -127,6 +134,14 @@ One-time setup:
    to "CABLE Output" and back afterwards, so your own WhatsApp calls keep using your real microphone.
    (Jarvis speaks into "CABLE Input"; the other person's voice is picked up from your speakers.)
 3. Optional: nicknames in `config.yaml` → `whatsapp.contacts: {annem: "Anne"}`, and `persona.owner_name`.
+
+**Real conversations:** Jarvis doesn't just deliver a message and hang up. It listens, answers and asks
+follow-up questions toward the goal you gave, within your limits, and hangs up when the conversation is done.
+Example: "Berberi ara, cuma 11.30'a randevu al; doluysa ne zaman boş olduklarını sor, cuma ya da cumartesi
+14.00'ten sonra olur". If the barber offers Monday, Jarvis says that doesn't work and asks again; if they offer
+Saturday 16:00, it confirms the day and time and says goodbye. Anything outside your limits gets "I'll check with
+him". Afterwards you get the outcome and the full transcript. Replies use a fast model
+(`whatsapp.conversation.model`, default claude-sonnet-5-5, ~1.5 s per turn); limits: `max_turns`, `max_minutes`.
 
 **Play someone a song:** "Ali'yi ara, şu şarkıyı dinlet: Barış Manço Gülpembe" (or a YouTube / Spotify link).
 Jarvis fetches the song before dialing, introduces it, plays it into the call (it stops if they hang up), then
@@ -150,6 +165,13 @@ message is sent right away, if you asked for one). At that time Jarvis shows a n
 it, then tells you how it went. Ask "neler planlı?" to list them and "şunu iptal et" to cancel. Jobs are kept in
 `data/schedule.json`; **the PC and Jarvis have to be on at that time** (a job more than 15 minutes late is skipped
 and you're told). WhatsApp Desktop itself can't schedule calls, so Jarvis does it.
+
+### Joining in, taking over, keeping the PC free
+
+- While Jarvis is on a WhatsApp call, the phone app shows a panel: **🎙 Talk too** (your phone mic goes into the call next to Jarvis), **✋ Take over** (Jarvis stops talking and leaves the call to you, without hanging up) and **📵 End**. The tray menu has the same three items during a call, using the PC microphone.
+- Jarvis presses WhatsApp's buttons through UI Automation rather than the mouse, so you can keep working on the PC during a call. Jarvis hears the other side from the PC's speaker output, so other sound playing on the PC (a video) is heard too.
+- If the person on the call says "Hey Jarvis", they get the floor: Jarvis chats and answers their questions, but they have no authority. It does nothing for them except talk, refuses orders in one friendly sentence and tells you about it afterwards.
+- If Jarvis is closed in the middle of a call, WhatsApp's microphone is put back the next time it starts.
 
 ## Personality and languages
 

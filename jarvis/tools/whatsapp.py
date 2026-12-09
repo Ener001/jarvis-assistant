@@ -118,6 +118,25 @@ def _find_named(w, control_type: str, names) -> object | None:
     return UIAWrapper(UIAElementInfo(el)) if el else None
 
 
+def _press(el):
+    """Press a button through UI Automation (no mouse move, no focus change), so the user can keep working
+    on the PC while Jarvis drives WhatsApp; falls back to a real click."""
+    # WhatsApp's buttons expose Invoke or Toggle, list items SelectionItem; try them before the mouse
+    for act in (lambda: el.iface_invoke.Invoke(), lambda: el.iface_toggle.Toggle(),
+                lambda: el.iface_selection_item.Select()):
+        try:
+            act()
+            return
+        except Exception:
+            pass
+    import win32api
+    pos = win32api.GetCursorPos()
+    try:
+        el.click_input()
+    finally:
+        win32api.SetCursorPos(pos)              # put the user's mouse back where it was
+
+
 def _texts(w) -> list[str]:
     out = []
     try:
@@ -197,7 +216,7 @@ def _click_named(w, names: set[str], types=("Button",)) -> bool:
     for ct in types:
         c = _find_named(w, ct, names)
         if c is not None:
-            c.click_input()
+            _press(c)
             return True
     return False
 
@@ -233,7 +252,7 @@ def _open_av_settings():
                 return btn
             item = _find(w, "ListItem", lambda n: n.lower().startswith(_AV_ITEM))
             if item is not None:
-                item.click_input()
+                _press(item)
                 for _ in range(6):
                     time.sleep(0.7)
                     btn = _mic_button(_main_window())
@@ -243,6 +262,38 @@ def _open_av_settings():
         _click_named(_main_window(), _CHATS_BTN)      # reset and try again
         time.sleep(0.8)
     raise ToolError("Couldn't reach WhatsApp's microphone setting (Settings -> Video & voice).")
+
+
+_MIC_MARK = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                         "data", "whatsapp_mic_to_restore.txt")
+
+
+def _remember_mic(name: str | None):
+    """Note the user's own WhatsApp microphone while a Jarvis call uses the cable (None = put back)."""
+    try:
+        if name:
+            os.makedirs(os.path.dirname(_MIC_MARK), exist_ok=True)
+            with open(_MIC_MARK, "w", encoding="utf-8") as f:
+                f.write(name)
+        elif os.path.exists(_MIC_MARK):
+            os.remove(_MIC_MARK)
+    except OSError:
+        log.warning("couldn't update %s", _MIC_MARK, exc_info=True)
+
+
+def restore_mic_after_crash():
+    """At startup: if Jarvis was closed during/after a call before WhatsApp's mic was put back, do it now."""
+    if not os.path.exists(_MIC_MARK):
+        return
+    try:
+        with open(_MIC_MARK, encoding="utf-8") as f:
+            name = f.read().strip()
+        if name:
+            set_whatsapp_mic(name, True)
+            log.info("WhatsApp microphone put back after an earlier call: %r", name)
+        _remember_mic(None)
+    except Exception:
+        log.warning("couldn't put WhatsApp's microphone back at startup", exc_info=True)
 
 
 UI_LOCK = threading.RLock()     # one WhatsApp UI automation at a time (call setup vs. background restore)
@@ -263,7 +314,7 @@ def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
     else:
         match = lambda t: wanted.lower() in t.lower()                              # noqa: E731
     if not match(previous):
-        btn.click_input()
+        _press(btn)
         time.sleep(1.2)
         option = None
         for win in _windows():
@@ -273,7 +324,7 @@ def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
         if option is None:
             send_keys("{ESC}")
             raise ToolError(f"WhatsApp has no microphone called '{wanted}'.")
-        option.click_input()
+        _press(option)
         time.sleep(0.8)
         log.info("WhatsApp microphone: %r -> %r", previous, wanted)
     _click_named(_main_window(), _CHATS_BTN)          # back to the chat list
@@ -360,12 +411,12 @@ def _hang_up(main_handle: int):
         if b is None:                       # a side panel can hide the toolbar: close the window instead,
             c = _find_named(cw, "Button", {"close"})              # WhatsApp then asks "End call?"
             if c is not None:
-                c.click_input()
+                _press(c)
                 time.sleep(1.2)
             b = next((x for w in _windows() for x in [_find_named(w, "Button", {"end call", "aramayı sonlandır"})]
                       if x is not None), None)
         if b is not None:
-            b.click_input()
+            _press(b)
     except Exception:
         log.warning("couldn't hang up the WhatsApp call", exc_info=True)
 
@@ -402,7 +453,7 @@ def _add_to_call(main_handle: int, names: list[str]) -> tuple[list[str], list[st
                     log.warning("no 'Add people' button in the call window: %s", " | ".join(_names(cw))[:300])
                     missing.append(name)
                     continue
-                btn.click_input()
+                _press(btn)
                 time.sleep(1.5)
                 edit = next(iter(_find_all(cw, "Edit")), None)
             if edit is None:
@@ -430,7 +481,7 @@ def _add_to_call(main_handle: int, names: list[str]) -> tuple[list[str], list[st
             for w in _windows():                       # some versions ask to confirm
                 ok = _find_named(w, "Button", _ADD_CONFIRM)
                 if ok is not None:
-                    ok.click_input()
+                    _press(ok)
                     time.sleep(0.8)
                     break
             log.info("added %r to the WhatsApp call", shown)
@@ -491,11 +542,7 @@ def _play_into_call(pcm_in: np.ndarray, device: int, src_rate: int = 24000, call
     try:
         while time.time() < end:
             time.sleep(0.5)
-            try:
-                alive = call_window.is_visible() and any(_TIMER.match(t) for t in _names(call_window))
-            except Exception:
-                alive = False
-            if not alive:
+            if RELAY.hangup or not _call_alive(call_window, tries=2):
                 log.info("whatsapp call ended during playback")
                 return False
             if not sd.get_stream().active:
@@ -627,6 +674,134 @@ class PhoneMonitor:
             log.warning("streaming the call to the phone stopped", exc_info=True)
 
 
+class CallRelay:
+    """Lets the user speak in a WhatsApp call Jarvis placed, from the phone (Jarvis phone call) or the PC mic.
+
+    Their voice is played into the call's virtual cable next to Jarvis's own voice:
+      talk      - the user joins in; Jarvis keeps talking too
+      take over - Jarvis stops talking and leaves the call to the user (it isn't hung up)
+      end       - hang up
+    State changes go to `listeners` (the tray menu and the phone), from any thread."""
+    RATE = 16000
+
+    def __init__(self):
+        self.listeners: list = []
+        self._lock = threading.Lock()
+        self._reset()
+
+    def _reset(self):
+        self.active, self.name, self.talk, self.source = False, "", False, ""
+        self.takeover = self.hangup = False
+        self._buf = np.zeros(0, np.int16)
+        self._out = self._pcmic = None
+        self._rate = 48000
+
+    def state(self) -> dict:
+        return {"active": self.active, "name": self.name, "talk": self.talk, "source": self.source,
+                "takeover": self.takeover}
+
+    def _notify(self):
+        st = self.state()
+        for cb in list(self.listeners):
+            try:
+                cb(st)
+            except Exception:
+                log.debug("call relay listener failed", exc_info=True)
+
+    # ---- call lifetime (whatsapp tool) ----
+    def begin(self, device, name: str):
+        import sounddevice as sd
+        with self._lock:
+            self._reset()
+            try:
+                self._rate = int(sd.query_devices(device)["default_samplerate"]) or 48000
+                self._out = sd.OutputStream(samplerate=self._rate, channels=1, dtype="int16", device=device,
+                                            blocksize=self._rate // 50, callback=self._play)
+                self._out.start()
+            except Exception:
+                log.warning("couldn't open the call relay", exc_info=True)
+                self._out = None
+            self.active, self.name = True, name
+        self._notify()
+
+    def end(self):
+        # streams are closed outside the lock: their callbacks take it, so closing under it would deadlock
+        streams = (self._pcmic, self._out)
+        self._pcmic = self._out = None
+        for s in streams:
+            try:
+                if s is not None:
+                    s.stop(); s.close()
+            except Exception:
+                pass
+        with self._lock:
+            self._reset()
+        self._notify()
+
+    # ---- user controls (phone / tray) ----
+    def set_talk(self, on: bool, source: str = "phone"):
+        if not self.active:
+            return
+        with self._lock:
+            self.talk, self.source = bool(on), (source if on else "")
+            self._buf = np.zeros(0, np.int16)
+        self._pc_mic(on and source == "pc")          # outside the lock (see end)
+        log.info("whatsapp call: user %s (%s)", "talks too" if on else "stopped talking", source)
+        self._notify()
+
+    def take_over(self, source: str = "phone"):
+        if not self.active:
+            return
+        self.takeover = True
+        log.info("whatsapp call: user took over (%s)", source)
+        self.set_talk(True, source)
+
+    def end_call(self):
+        if self.active:
+            self.hangup = True
+            self._notify()
+
+    # ---- audio ----
+    def feed(self, pcm: np.ndarray, rate: int = 16000):
+        """The user's voice (int16 mono)."""
+        if not (self.active and self.talk) or not pcm.size:
+            return
+        if rate != self._rate:
+            x = np.arange(0, len(pcm), rate / self._rate)
+            pcm = np.interp(x, np.arange(len(pcm)), pcm.astype(np.float32)).astype(np.int16)
+        with self._lock:
+            self._buf = np.concatenate([self._buf, pcm])[-self._rate:]     # never lag more than 1 s
+
+    def _play(self, outdata, frames, time_info, status):
+        with self._lock:
+            k = min(frames, len(self._buf))
+            outdata[:k, 0] = self._buf[:k]
+            outdata[k:, 0] = 0
+            self._buf = self._buf[k:]
+
+    def _pc_mic(self, on: bool):
+        import sounddevice as sd
+        old, self._pcmic = self._pcmic, None
+        if old is not None:
+            try:
+                old.stop(); old.close()
+            except Exception:
+                pass
+        if not on:
+            return
+        try:
+            rate = int(sd.query_devices(kind="input")["default_samplerate"]) or 48000
+            self._pcmic = sd.InputStream(samplerate=rate, channels=1, dtype="int16", blocksize=rate // 50,
+                                         callback=lambda d, f, t, s: self.feed(d[:, 0].copy(), rate))
+            self._pcmic.start()
+        except Exception:
+            log.warning("couldn't open the PC microphone for the call", exc_info=True)
+            self._pcmic = None
+
+
+RELAY = CallRelay()
+
+
 def _resolve_contact(ctx, contact: str) -> str:
     contacts = dict(_wcfg(ctx).get("contacts") or {})
     if not contacts:
@@ -647,7 +822,9 @@ def _resolve_contact(ctx, contact: str) -> str:
     "`script` is exactly what you will say on the call: first introduce yourself as the user's AI assistant "
     "(use the user's name if you know it), then give the message naturally and briefly, in the language the "
     "other person speaks (Turkish for Turkish contacts unless told otherwise). If wait_for_reply is true, end "
-    "the script by inviting them to answer. To play them a song (the user says e.g. 'call Ali and play him "
+    "the script by inviting them to answer. With wait_for_reply (default) Jarvis then holds a real two-way "
+    "conversation (listens, answers, asks follow-ups) toward `goal` and hangs up only when it's finished; put "
+    "the user's limits in `goal`. To play them a song (the user says e.g. 'call Ali and play him "
     "this song'), pass `song`: a song name and artist, a YouTube link or a Spotify link; the script then "
     "introduces it briefly (e.g. '<user> wanted you to hear this song') and the song plays after it. The user is "
     "always asked to approve before dialing. Returns whether they answered and what they said, which you "
@@ -658,13 +835,18 @@ def _resolve_contact(ctx, contact: str) -> str:
      "song": {"type": "string", "description": "Optional: a song to play on the call (name + artist, YouTube "
                                                "or Spotify link)"},
      "song_seconds": {"type": "number", "description": "Optional: play at most this many seconds of the song"},
+     "goal": {"type": "string", "description": "What the conversation should achieve, with the user's limits. "
+                                               "Jarvis keeps talking (asks follow-ups, answers, agrees within "
+                                               "these limits) and hangs up when it's done. E.g. 'Book a haircut "
+                                               "for the user on Friday 11:30. If that's taken, ask when they're free; "
+                                               "Friday or Saturday after 14:00 is fine. Confirm day and time.'"},
      "others": {"type": "array", "items": {"type": "string"},
                 "description": "Optional: more people to ring into the same call (group call). Everyone hears "
                                "the script once the first person answers."}},
     ["contact", "script"],
 )
 async def whatsapp_call(ctx, contact: str, script: str, wait_for_reply: bool = True, song: str = "",
-                        song_seconds: float = 0, others: list | None = None):
+                        song_seconds: float = 0, others: list | None = None, goal: str = ""):
     # A scheduled run was approved when it was scheduled. The flag lives in the scheduler's own context,
     # never in the tool's arguments, so the model can't skip the approval.
     approved = bool(ctx.extra.get("scheduled_approved"))
@@ -695,6 +877,7 @@ async def whatsapp_call(ctx, contact: str, script: str, wait_for_reply: bool = T
     # (A scheduled call was approved when it was scheduled.)
     extra = f"\nthen playing: {song_data[1]} ({len(song_data[0]) / 48000:.0f} s)" if song_data else ""
     who = shown + (" + " + ", ".join(others) if others else "")
+    extra += f"\nGoal of the conversation: {goal}" if goal.strip() and wait_for_reply else ""
     if not approved and not await ctx.confirm(f"WhatsApp voice call to {who}, saying:\n“{script}”{extra}"):
         ctx.audit.write(tool="whatsapp_call", args={"contact": shown, "script": script}, decision="denied")
         return "The user declined the call."
@@ -702,9 +885,12 @@ async def whatsapp_call(ctx, contact: str, script: str, wait_for_reply: bool = T
     # Route Jarvis's voice into WhatsApp just for this call, then put the user's microphone back
     cable_mic = wcfg.get("whatsapp_microphone", "CABLE Output")
     previous_mic = await asyncio.to_thread(set_whatsapp_mic, cable_mic)
+    if previous_mic and cable_mic.lower() not in previous_mic.lower():
+        _remember_mic(previous_mic)                 # in case Jarvis is closed before it's put back
     try:
         await asyncio.to_thread(_open_chat, target)   # the settings page replaced the chat list
-        return await _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song_data, others_resolved)
+        return await _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song_data, others_resolved,
+                                 goal)
     finally:
         if previous_mic and cable_mic.lower() not in previous_mic.lower():
             # put the user's own microphone back in the background, so the reply isn't held up
@@ -712,6 +898,7 @@ async def whatsapp_call(ctx, contact: str, script: str, wait_for_reply: bool = T
                 for attempt in range(3):
                     try:
                         set_whatsapp_mic(previous_mic, True)
+                        _remember_mic(None)
                         log.info("WhatsApp microphone restored")
                         return
                     except Exception:
@@ -721,7 +908,7 @@ async def whatsapp_call(ctx, contact: str, script: str, wait_for_reply: bool = T
             threading.Thread(target=restore, name="wa-mic-restore", daemon=True).start()
 
 
-async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=None, others=None):
+async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=None, others=None, goal=""):
     status = ctx.bus.status.emit
     # Synthesize before dialing so there's no silence once they pick up
     code = guess_language(script, ["en", "tr"], "tr" if re.search(r"[çğıöşü]", script.lower()) else "en")
@@ -734,7 +921,7 @@ async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=Non
     if call_btn is None:
         raise ToolError("Couldn't find WhatsApp's voice call button for this chat.")
     status(f"Calling {shown}…")
-    await asyncio.to_thread(call_btn.click_input)
+    await asyncio.to_thread(_press, call_btn)
     ctx.audit.write(tool="whatsapp_call", args={"contact": shown, "script": script}, decision="approved")
     monitor = PhoneMonitor.for_ctx(ctx)                # the user listens in from their phone
     if monitor is not None:
@@ -752,6 +939,7 @@ async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=Non
         if result != "answered":
             return f"{shown} didn't answer the WhatsApp call ({result.replace('_', ' ')}).{group_note}"
         await asyncio.sleep(float(wcfg.get("answer_delay_s", 0.4)))   # audio path needs a moment to open
+        RELAY.begin(device, shown)                     # the user can join in / take over from now on
         status(f"Talking to {shown}…")
         log.info("whatsapp: speaking to %s", shown)
         if monitor is not None:
@@ -772,21 +960,116 @@ async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=Non
         if not wait_for_reply:
             await asyncio.sleep(1.0)
             return f"Called {shown} and delivered the message. Didn't wait for a reply."
-        status(f"Listening to {shown}…")
-        reply = await asyncio.to_thread(_record_reply, float(wcfg.get("reply_max_s", 25)))
-        stt = ctx.extra.get("stt")
-        text = (await asyncio.to_thread(stt.transcribe, reply)) if stt is not None and reply.size else ""
-        ctx.audit.write(tool="whatsapp_call", args={"contact": shown}, decision="reply", result=text[:300])
-        played = f" and played “{song_title}”" if song_pcm is not None else ""
-        return (f"Called {shown}, delivered the message{played}. Their reply: “{text}”" if text else
-                f"Called {shown}, delivered the message{played}. They didn't say anything back (or it couldn't "
-                f"be heard).") + group_note
+        result = await _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor,
+                                 song_title if song_pcm is not None else "") + group_note
+        if RELAY.takeover and not RELAY.hangup:
+            result += await _user_has_call(ctx, cw, shown)
+        return result
     finally:
+        RELAY.end()
         await asyncio.to_thread(_hang_up, main.handle)
         if monitor is not None:
             monitor.clear()
             await asyncio.to_thread(monitor.stop)
         status("")
+
+
+async def _user_has_call(ctx, cw, shown, max_minutes: float = 120) -> str:
+    """The user took over: keep the call (and their voice relay) open until they or the other side end it."""
+    ctx.bus.status.emit(f"You're on the call with {shown}")
+    ctx.bus.notify.emit("WhatsApp call", f"You have the call with {shown}. End it from WhatsApp, the phone or the tray.")
+    end = time.time() + 60 * max_minutes
+    while time.time() < end and not RELAY.hangup:
+        await asyncio.sleep(1.0)
+        if not await asyncio.to_thread(_call_alive, cw, 2):
+            return " The user talked with them until the call ended."
+    return " The user talked with them, then ended the call."
+
+
+def _call_alive(cw, tries: int = 3) -> bool:
+    """Is the call still on? While the user works in other windows (or minimizes the call), WhatsApp may stop
+    exposing the timer, so only a closed window or an explicit "call ended" counts as over."""
+    if cw is None:
+        return True
+    import win32gui
+    for i in range(tries):
+        try:
+            if not win32gui.IsWindow(cw.handle):
+                return False
+            low = " | ".join(_names(cw)).lower()
+            if any(k in low for k in _ENDED):
+                return False
+            if any(_TIMER.match(t) for t in _names(cw)) or "end call" in low or "aramayı sonlandır" in low:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.3)
+    return win32gui.IsWindow(cw.handle)      # nothing readable right now: trust the window
+
+
+async def _converse(ctx, wcfg, device, cw, shown, script, goal, code, monitor, song_title) -> str:
+    """Talk back and forth until the conversation is done, then return the outcome and transcript."""
+    from ..speech.tts import EdgeTTS
+    from .call_chat import CallChat
+    status = ctx.bus.status.emit
+    conv = wcfg.get("conversation") or {}
+    owner = (ctx.cfg.get("persona") or {}).get("owner_name", "")
+    chat = CallChat(
+        goal=goal.strip() or (f"Deliver this message: “{script}”. Then, if they respond, talk briefly: answer "
+                              f"simple questions, take a message for {owner or 'the owner'}, and end politely."),
+        callee=shown, owner=owner, assistant=ctx.cfg.assistant_name, language=load_language(code).name,
+        model=conv.get("model") or "claude-sonnet-5-5")
+    chat.said(script)
+    if song_title:
+        chat.said(f"[played the song “{song_title}” to them]")
+    tts = EdgeTTS(load_language(code).edge_voice, ctx.cfg.tts.get("rate", "+0%"))
+    stt = ctx.extra.get("stt")
+    deadline = time.time() + 60 * float(conv.get("max_minutes", 8))
+    silent, they_hung_up = 0, False
+    for _ in range(int(conv.get("max_turns", 14))):
+        if RELAY.takeover or RELAY.hangup:
+            break
+        status(f"Listening to {shown}…")
+        audio = await asyncio.to_thread(_record_reply, float(wcfg.get("reply_max_s", 25)), 9.0,
+                                        float(conv.get("pause_s", 1.2)))
+        if not await asyncio.to_thread(_call_alive, cw):
+            they_hung_up = True
+            break
+        if RELAY.takeover or RELAY.hangup:
+            break
+        text = ""
+        if stt is not None and audio.size:
+            text = (await asyncio.to_thread(stt.transcribe, audio, code)).strip()
+        log.info("whatsapp call - %s: %r", shown, text)
+        silent = 0 if text else silent + 1
+        if time.time() > deadline:
+            text += " (Note: the call has gone on long. Wrap up and say goodbye now.)"
+        names = ("jarvis", "carvis", "cervis", "jervis", ctx.cfg.assistant_name.lower())
+        if text and any(n in text.lower() for n in names):
+            text = f"[{shown} is talking to you directly]: {text}"
+            log.info("whatsapp call - %s addressed Jarvis directly", shown)
+        chat.heard(text)
+        status(f"Thinking… ({shown})")
+        line, end = await chat.next_line()
+        end = end or silent >= 3
+        log.info("whatsapp call - Jarvis: %r%s", line, " (end)" if end else "")
+        pcm = await tts.synthesize(line)
+        chat.said(line)
+        if monitor is not None:
+            monitor.feed(pcm, 24000)
+        if RELAY.takeover or RELAY.hangup:
+            break
+        status(f"Talking to {shown}…")
+        await asyncio.to_thread(_play_into_call, pcm, device)
+        if end:
+            await asyncio.sleep(1.0)
+            break
+    ctx.audit.write(tool="whatsapp_call", args={"contact": shown}, decision="conversation",
+                    result=chat.transcript()[:2000])
+    head = f"Called {shown}" + (" (they hung up)" if they_hung_up else "") + \
+        (" (the user took over the call)" if RELAY.takeover else "") + \
+        (" (the user ended the call)" if RELAY.hangup and not RELAY.takeover else "")
+    return f"{head}. Outcome: {chat.outcome or '(nothing agreed)'}\nTranscript:\n{chat.transcript()}"
 
 
 # ---------------------------------------------------------------- meetings
@@ -820,7 +1103,7 @@ async def whatsapp_meeting(ctx, contacts: list, title: str = ""):
     if call_btn is None:
         raise ToolError("Couldn't find WhatsApp's voice call button.")
     status(f"Starting the meeting: {', '.join(names)}…")
-    await asyncio.to_thread(call_btn.click_input)
+    await asyncio.to_thread(_press, call_btn)
     ctx.audit.write(tool="whatsapp_meeting", args={"contacts": names, "title": title}, decision="approved")
     added, missing = await asyncio.to_thread(_add_to_call, main.handle, [_resolve_contact(ctx, c)
                                                                           for c in contacts[1:]])

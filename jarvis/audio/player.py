@@ -25,6 +25,7 @@ class Player:
         self._on_level = on_level
         self._last_emit = 0.0
         self.remote = None              # object with .send_audio(bytes) and .stop_audio()
+        self.muted = False              # silent mode: nothing plays on the PC (phone calls still get audio)
         self._remote_end = 0.0          # monotonic time the phone finishes playing
         self._stream = sd.OutputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=960,
                                        device=device, callback=self._callback)
@@ -39,7 +40,7 @@ class Player:
                 self._remote_end = start + len(pcm) / RATE
             remote.send_audio(pcm.tobytes())
             return
-        if pcm.size:
+        if pcm.size and not self.muted:
             with self._lock:
                 self._chunks.append(pcm.astype(np.int16, copy=False))
 

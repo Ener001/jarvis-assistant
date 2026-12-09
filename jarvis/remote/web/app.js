@@ -35,6 +35,16 @@ let speaker = localStorage.getItem("jarvis_speaker") !== "0";
 // is streamed here too. null = use the PC's default (config: whatsapp.listen_on_phone)
 let listen = localStorage.getItem("jarvis_listen");
 const echoTail = 0.35;   // seconds after playback ends before the mic counts again
+// "Interrupt": talking while Jarvis speaks stops it and it listens to you (barge-in). On by default.
+let barge = localStorage.getItem("jarvis_barge") !== "0";
+// A WhatsApp call Jarvis placed (PC tells us): you can talk in it too, take it over, or end it.
+let wa = { active: false, name: "", talk: false, source: "", takeover: false };
+let pre = [], loudRun = 0;
+function frameRms(buf) {
+  const a = new Int16Array(buf); let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * a[i];
+  return Math.sqrt(s / Math.max(1, a.length)) / 32768;
+}
 
 function toast(text, ms = 3000) {
   const t = $("toast"); t.textContent = text; t.style.display = "block";
@@ -58,6 +68,15 @@ function updateButtons() {
   $("listen").textContent = hear ? "🎧 Hear calls: on" : "🎧 Hear calls: off";
   $("listen").classList.toggle("off", !hear);
   $("mute").classList.toggle("on", muted);
+  $("barge").textContent = barge ? "🗣 Interrupt: on" : "🗣 Interrupt: off";
+  $("barge").classList.toggle("off", !barge);
+  $("wa").style.display = wa.active ? "block" : "none";
+  $("waName").textContent = wa.name || "";
+  const mine = wa.talk && wa.source === "phone";
+  $("waTalk").textContent = mine ? "🎙 Talking (tap to stop)" : (wa.talk ? "🎙 Talking from PC" : "🎙 Talk too");
+  $("waTalk").classList.toggle("on", mine);
+  $("waTake").disabled = wa.takeover;
+  $("waTake").textContent = wa.takeover ? "✋ It's your call" : "✋ Take over";
   $("mute").textContent = muted ? "Unmute" : "Mute";
 }
 
@@ -95,6 +114,9 @@ function onEvent(ev) {
     case "confirm_done": $("confirm").style.display = "none"; break;
     case "notify": toast(`${ev.title}: ${ev.text}`, 4000); break;
     case "stop_audio": stopPlayback(); break;
+    case "wa_call":
+      if (ev.active && !wa.active) toast(`Jarvis is calling ${ev.name} — you can join in or take over below`, 5000);
+      wa = ev; updateButtons(); break;
     case "listen_calls":
       listen = ev.on ? "1" : "0"; updateButtons();
       if (ev.changed) toast(ev.on ? "You'll hear Jarvis's WhatsApp calls here" : "WhatsApp calls won't play here");
@@ -116,7 +138,23 @@ async function startCall() {
     micNode = new AudioWorkletNode(ctx, "downsampler");
     micNode.port.onmessage = (e) => {
       if (!inCall || muted || !ws || ws.readyState !== 1) return;
-      if (speaker && ctx.currentTime < nextTime + echoTail) return;   // Jarvis is talking: don't hear ourselves
+      const relay = wa.active && wa.talk && wa.source === "phone";   // our mic goes into the WhatsApp call
+      if (ctx.currentTime < nextTime + echoTail) {                    // something is playing on this phone
+        // only a voice clearly louder than the playback (its echo) counts as you talking
+        const v = frameRms(e.data), echo = rms(outAnalyser);
+        const loud = v > (speaker ? Math.max(0.05, echo * 1.8) : Math.max(0.02, echo * 0.6));
+        loudRun = loud ? loudRun + 1 : 0;
+        if (!relay && barge && state === "speaking" && loudRun >= 3) {   // ~240 ms of you: stop Jarvis, listen
+          loudRun = 0; stopPlayback(); send({ type: "barge_in" });
+          for (const f of pre) ws.send(f);
+          pre = []; ws.send(e.data); return;
+        }
+        if (speaker && !(relay && loud)) {                            // don't send our own echo
+          pre.push(e.data); if (pre.length > 6) pre.shift();
+          return;
+        }
+      }
+      pre = [];
       ws.send(e.data);
     };
     const sink = ctx.createGain(); sink.gain.value = 0;            // keeps the worklet running, silently
@@ -248,7 +286,23 @@ requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- controls
 $("call").onclick = () => (inCall ? endCall() : startCall());
-$("talk").onclick = () => send({ type: "talk" });
+$("talk").onclick = () => {                     // while Jarvis speaks: stop it and listen to you
+  if (state === "speaking") { stopPlayback(); send({ type: "barge_in" }); } else send({ type: "talk" });
+};
+$("barge").onclick = () => {
+  barge = !barge; localStorage.setItem("jarvis_barge", barge ? "1" : "0"); updateButtons();
+  toast(barge ? "Talking while Jarvis speaks interrupts it" : "Jarvis finishes speaking before it listens");
+};
+$("waTalk").onclick = async () => {
+  const on = !(wa.talk && wa.source === "phone");
+  if (on && !inCall) await startCall();          // the phone's mic is needed
+  send({ type: "wa_talk", on });
+};
+$("waTake").onclick = async () => {
+  if (!inCall) await startCall();
+  send({ type: "wa_takeover" });
+};
+$("waEnd").onclick = () => { if (confirm(`End the WhatsApp call with ${wa.name}?`)) send({ type: "wa_end" }); };
 $("orb").onclick = () => { if (inCall) send({ type: "talk" }); };
 $("mute").onclick = () => { muted = !muted; updateButtons(); };
 $("spk").onclick = async () => {

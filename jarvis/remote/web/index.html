@@ -44,7 +44,10 @@
   #call.hang { background:#e0314f; }
   #talk, #mute { flex:1; }
   #mute.on { background:#7a2230; }
-  #listen.off { background:#141a28; color:var(--dim); }
+  #listen.off, #barge.off { background:#141a28; color:var(--dim); }
+  #wa { display:none; margin:10px 18px; padding:12px; border-radius:12px; background:#0b2a1e; border:1px solid #11a36b; }
+  #wa .row { margin-top:10px; } #wa button { flex:1; padding:11px 0; font-size:14px; }
+  #waTalk.on { background:#11a36b; } #waEnd { background:#e0314f; }
   #allow { background:#11a36b; } #deny { background:#e0314f; }
   form { display:flex; gap:8px; margin-top:10px; }
   input[type=text] { flex:1; font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--line);
@@ -84,6 +87,15 @@
   <div class="row"><button id="allow">Allow</button><button id="deny">Deny</button></div>
 </div>
 
+<div id="wa">
+  <div>📞 WhatsApp call with <b id="waName"></b></div>
+  <div class="row">
+    <button id="waTalk">🎙 Talk too</button>
+    <button id="waTake">✋ Take over</button>
+    <button id="waEnd">📵 End</button>
+  </div>
+</div>
+
 <div id="controls">
   <div class="row">
     <button id="mute" disabled>Mute</button>
@@ -93,6 +105,7 @@
   <div class="row" style="margin-top:10px">
     <button id="spk" style="flex:1;padding:10px 0;font-size:14px">🔊 Speaker</button>
     <button id="listen" style="flex:1;padding:10px 0;font-size:14px">🎧 Hear calls: on</button>
+    <button id="barge" style="flex:1;padding:10px 0;font-size:14px">🗣 Interrupt: on</button>
   </div>
   <form id="ask" autocomplete="off">
     <input type="text" id="text" placeholder="Type a message…" enterkeyhint="send" disabled>
@@ -100,6 +113,6 @@
   </form>
 </div>
 <div id="toast"></div>
-<script src="/static/app.js?v=3"></script>
+<script src="/static/app.js?v=4"></script>
 </body>
 </html>

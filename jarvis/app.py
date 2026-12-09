@@ -7,7 +7,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 
 from dotenv import load_dotenv
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -97,6 +97,8 @@ def main():
         elif action == "hide":
             if window.isVisible():
                 window.fade_out()
+        elif action == "type":
+            typebox.toggle(window)
     hk.activated.connect(on_hotkey)
 
     # --- tray
@@ -120,6 +122,34 @@ def main():
         settings.setValue("show_text", on)
     text_action.toggled.connect(on_show_text)
     menu.addAction(text_action)
+
+    # --- typing instead of talking (a small box; hide it with Esc or the menu) and silent mode
+    from .ui.typebox import TypeBox
+    typebox = TypeBox(orch)
+    type_keys = next((h["keys"] for h in hotkeys if h.get("action") == "type"), "")
+    type_action = QAction("Type a command" + (f"  ({type_keys.title()})" if type_keys else ""), menu,
+                          checkable=True, checked=False)
+    type_action.toggled.connect(lambda on: typebox.open(window) if on else typebox.hide())
+
+    def on_typebox(visible: bool):
+        type_action.blockSignals(True)
+        type_action.setChecked(visible)
+        type_action.blockSignals(False)
+        settings.setValue("type_box", visible)
+    typebox.visibility_changed.connect(on_typebox)
+    menu.addAction(type_action)
+
+    silent = settings.value("silent", bool(cfg.ui.get("silent", False)), type=bool)
+    silent_action = QAction("Silent mode (text only, no voice)", menu, checkable=True, checked=silent)
+
+    def on_silent(on: bool):
+        orch.set_silent(on)
+        settings.setValue("silent", on)
+        if on and not text_action.isChecked():
+            text_action.setChecked(True)          # the answer has to show somewhere
+    silent_action.toggled.connect(on_silent)
+    orch.set_silent(silent)
+    menu.addAction(silent_action)
 
     def train_voice():
         # run the enrollment in its own console window (pythonw has none)
@@ -164,6 +194,32 @@ def main():
         window._phone_dialog = dlg   # keep a reference while it's open
 
     menu.addAction(QAction("Connect phone…", menu, triggered=connect_phone))
+
+    # --- a WhatsApp call Jarvis placed: join in / take over / end it from the PC (only shown during the call)
+    from .tools.whatsapp import RELAY
+    wa_talk = QAction("WhatsApp call: talk too (PC mic)", menu, checkable=True, visible=False)
+    wa_take = QAction("WhatsApp call: take over (Jarvis stops talking)", menu, visible=False)
+    wa_end = QAction("WhatsApp call: end it", menu, visible=False)
+    wa_talk.toggled.connect(lambda on: RELAY.set_talk(on, "pc"))
+    wa_take.triggered.connect(lambda: RELAY.take_over("pc"))
+    wa_end.triggered.connect(RELAY.end_call)
+    for a in (wa_talk, wa_take, wa_end):
+        menu.addAction(a)
+
+    def on_wa_call(st: dict):
+        for a in (wa_talk, wa_take, wa_end):
+            a.setVisible(bool(st.get("active")))
+        wa_talk.blockSignals(True)
+        wa_talk.setChecked(bool(st.get("talk")) and st.get("source") == "pc")
+        wa_talk.blockSignals(False)
+        wa_take.setEnabled(not st.get("takeover"))
+        if st.get("active"):
+            name = st.get("name", "")
+            wa_talk.setText(f"Call with {name}: talk too (PC mic)")
+            wa_take.setText(f"Call with {name}: take over (Jarvis stops talking)")
+            wa_end.setText(f"Call with {name}: end it")
+    bus.wa_call.connect(on_wa_call)
+    RELAY.listeners.append(bus.wa_call.emit)
     menu.addSeparator()
     menu.addAction(QAction("Open config.yaml", menu, triggered=lambda: os.startfile(USER_PATH)))
 
@@ -196,6 +252,8 @@ def main():
     hk.start()
     orch.start()
     window.reveal()
+    if settings.value("type_box", False, type=bool):
+        QTimer.singleShot(800, lambda: typebox.open(window))
     return app.exec()
 
 

@@ -28,12 +28,14 @@ def _scheduler(ctx):
      "contacts": {"type": "array", "items": {"type": "string"}},
      "script": {"type": "string", "description": "kind=call: exactly what Jarvis says on the call"},
      "song": {"type": "string", "description": "kind=call, optional: song to play (name, YouTube or Spotify link)"},
+     "goal": {"type": "string", "description": "kind=call, optional: what the conversation should achieve "
+                                               "and the user's limits (see whatsapp_call)"},
      "title": {"type": "string", "description": "Optional topic"},
      "invite_text": {"type": "string", "description": "Optional message sent now to each contact"}},
     ["kind", "when", "contacts"],
 )
 async def schedule_whatsapp(ctx, kind: str, when: str, contacts: list, script: str = "", song: str = "",
-                            title: str = "", invite_text: str = ""):
+                            title: str = "", invite_text: str = "", goal: str = ""):
     import asyncio
     sched = _scheduler(ctx)
     try:
@@ -55,6 +57,8 @@ async def schedule_whatsapp(ctx, kind: str, when: str, contacts: list, script: s
         lines.append(f"Saying: “{script}”")
         if song:
             lines.append(f"Then playing: {song}")
+        if goal:
+            lines.append(f"Goal of the conversation: {goal}")
     if invite_text.strip():
         lines.append(f"Send this WhatsApp message now to each of them:\n“{invite_text.strip()}”")
     lines.append("At that time it runs without asking again.")
@@ -75,7 +79,7 @@ async def schedule_whatsapp(ctx, kind: str, when: str, contacts: list, script: s
         ctx.audit.write(tool="schedule_whatsapp", args={"invite_to": sent, "text": invite_text}, decision="approved")
 
     job = sched.add({"kind": kind, "when": dt.isoformat(timespec="minutes"), "contacts": contacts,
-                     "script": script, "song": song, "title": title})
+                     "script": script, "song": song, "title": title, "goal": goal})
     out = f"Scheduled (id {job['id']}): {what} with {', '.join(contacts)} on {dt:%A %d %B, %H:%M}."
     if sent:
         out += f" Invitation sent to {', '.join(sent)}."

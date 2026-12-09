@@ -74,6 +74,13 @@ class RemoteServer:
         self.listen_calls = bool((cfg.get("whatsapp") or {}).get("listen_on_phone", True))
         self._runner: web.AppRunner | None = None
         self._connect_bus()
+        from ..tools.whatsapp import RELAY            # the user joining / taking over a WhatsApp call
+        self.relay = RELAY
+        RELAY.listeners.append(self._relay_changed)
+
+    def _relay_changed(self, st: dict):
+        if self.client is not None:
+            self.client.send_event(type="wa_call", **st)
 
     # ---- bus -> phone ------------------------------------------------------
     def _connect_bus(self):
@@ -153,12 +160,17 @@ class RemoteServer:
         log.info("phone connected")
         client.send_event(type="hello", name=self.cfg.assistant_name, state=self.orch.state.value)
         client.send_event(type="listen_calls", on=self.listen_calls)
+        client.send_event(type="wa_call", **self.relay.state())
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
                     if client.in_call:
+                        to_call = self.relay.active and self.relay.talk and self.relay.source == "phone"
                         for frame in client.frames(msg.data):
-                            self.orch.router.push_external(frame)
+                            if to_call:
+                                self.relay.feed(frame, 16000)        # into the WhatsApp call
+                            else:
+                                self.orch.router.push_external(frame)
                 elif msg.type == WSMsgType.TEXT:
                     try:
                         self._handle(client, json.loads(msg.data))
@@ -188,6 +200,14 @@ class RemoteServer:
         elif t == "stop":
             if o.state.value in ("thinking", "speaking", "confirm"):
                 o._on_trigger("hotkey", None, False)
+        elif t == "barge_in" and client.in_call:
+            o.barge_in()
+        elif t == "wa_talk":
+            self.relay.set_talk(bool(m.get("on")), "phone")
+        elif t == "wa_takeover":
+            self.relay.take_over("phone")
+        elif t == "wa_end":
+            self.relay.end_call()
         elif t == "text" and str(m.get("text", "")).strip():
             o._on_trigger("remote", str(m["text"]).strip()[:4000], bool(m.get("with_screen", False)))
         elif t == "listen_calls":

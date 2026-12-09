@@ -35,3 +35,4 @@ class Bus(QObject):
     show_window = Signal()
     notify = Signal(str, str)            # title, message (tray balloon)
     video_changed = Signal(bool)         # video conversation (webcam) on/off
+    wa_call = Signal(object)             # WhatsApp call Jarvis placed: dict(active, name, talk, source, takeover)

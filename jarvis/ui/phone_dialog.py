@@ -28,11 +28,23 @@ class _Worker(QObject):
     done = Signal(object)
 
 
+def _box(parent, icon, title: str, text: str, buttons=QMessageBox.StandardButton.Ok) -> QMessageBox:
+    """A message box that blocks only `parent`, not the orb, the tray menu or dragging, and stays on top.
+    The orb is an always-on-top window, so a normal application-modal box can end up hidden behind it
+    while still blocking every click in Jarvis."""
+    box = QMessageBox(icon, title, text, buttons, parent)
+    box.setWindowModality(Qt.WindowModality.WindowModal)
+    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+    box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    return box
+
+
 class PhoneDialog(QDialog):
     def __init__(self, orch, port: int, parent=None):
         super().__init__(parent)
         self.orch, self.port = orch, port
         self.setWindowTitle("Connect phone")
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)   # don't hide behind the orb
         self.setMinimumWidth(420)
         self._w = _Worker()
         self._w.done.connect(lambda fn: fn())
@@ -130,22 +142,25 @@ class PhoneDialog(QDialog):
         else:
             ok, out = res
         if ok:
-            QMessageBox.information(self, "Phone access", "Enabled. Scan the QR code with your phone.\n\n" + out)
+            _box(self, QMessageBox.Icon.Information, "Phone access",
+                 "Enabled. Scan the QR code with your phone.\n\n" + out).open()
         else:
             # Tailscale prints a login.tailscale.com link when Serve/HTTPS isn't enabled for the tailnet yet
             for word in out.split():
                 if word.startswith("https://login.tailscale.com"):
                     webbrowser.open(word)
                     break
-            QMessageBox.warning(self, "Phone access",
-                                "Tailscale needs one more step (a page may have opened in your browser — "
-                                "approve it, then click Enable again):\n\n" + out)
+            _box(self, QMessageBox.Icon.Warning, "Phone access",
+                 "Tailscale needs one more step (a page may have opened in your browser — "
+                 "approve it, then click Enable again):\n\n" + out).open()
         self.refresh()
 
     def _reset(self):
-        if QMessageBox.question(self, "New pairing key",
-                                "Create a new pairing key? Your phone will need to scan the new QR code.") \
-                != QMessageBox.StandardButton.Yes:
+        box = _box(self, QMessageBox.Icon.Question, "New pairing key",
+                   "Create a new pairing key? Your phone will need to scan the new QR code.",
+                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        if box.exec() != QMessageBox.StandardButton.Yes:
             return
         tok = new_token()
         if self.orch.remote and self.orch.loop:

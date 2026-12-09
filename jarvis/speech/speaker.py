@@ -123,6 +123,8 @@ class Speaker:
             try:
                 if gen != self._gen:
                     continue
+                if self.player.muted and self.player.remote is None:
+                    continue                 # silent mode: the answer is only shown as text
                 pcm = await self.tts.synthesize(text)
                 if gen == self._gen and pcm.size:
                     if self.on_start and not self.player.busy:
