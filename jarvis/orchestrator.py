@@ -159,15 +159,125 @@ class Orchestrator:
         """Video conversation on the PC: Jarvis sees you through the webcam (thread-safe)."""
         self._call(lambda: asyncio.ensure_future(self._set_video(on)))
 
+    # ------------------------------------------------------------ the hand menu (gestures in front of the webcam)
+    def gesture_items(self) -> list[dict]:
+        from . import hands
+        return list((self.cfg.get("gestures") or {}).get("items") or []) or \
+            hands.default_items("tr" if self.lang.stt_language == "tr" else "en")
+
+    def set_gestures(self, on: bool):
+        """Hand menu on / off (thread-safe). On: the webcam watches for an open palm."""
+        import threading
+        if on and getattr(self, "_gesture_thread", None) is not None and self._gesture_thread.is_alive():
+            return
+        if not on:
+            self._gesture_stop = True
+            return
+        self._gesture_stop = False
+        self._gesture_thread = threading.Thread(target=self._gesture_loop, name="gestures", daemon=True)
+        self._gesture_thread.start()
+
+    def _gesture_loop(self):
+        import time
+        import cv2
+        from . import hands, vision
+        own = None
+        try:
+            cam = self.running_camera()
+            if cam is None:
+                ccfg = self.cfg.get("camera") or {}
+                own = cam = vision.Camera(int(ccfg.get("index", 0)), ccfg.get("owner_threshold"), analyse_every=2.0)
+                cam.start()
+                if cam.wait_frame(30)[0] is None:
+                    self.bus.notify.emit("Hand menu", cam.error or "The camera didn't deliver a picture.")
+                    return
+                self._gesture_cam = own
+            tracker = hands.HandTracker()
+            items = self.gesture_items()
+            ctl = hands.GestureController(len(items), hit=getattr(self, "gesture_hit", None))
+            self.bus.gestures_changed.emit(True)
+            log.info("hand menu on (open your palm to the camera)")
+            while not self._gesture_stop:
+                t0 = time.monotonic()
+                cam = self.running_camera() or cam
+                frame, _ = cam.latest()
+                if frame is None:
+                    time.sleep(0.1)
+                    continue
+                small = cv2.resize(frame, (640, int(640 * frame.shape[0] / frame.shape[1])))
+                lm = tracker.find(small)
+                pose = hands.read_pose(lm, small.shape[1], small.shape[0]) if lm is not None else None
+                ctl.hit = getattr(self, "gesture_hit", None)
+                st = ctl.step(pose)
+                self.bus.gesture_state.emit(hands.MenuState(**vars(st)))
+                if st.picked is not None:
+                    self.run_gesture_action(items[st.picked])
+                time.sleep(max(0.0, 0.066 - (time.monotonic() - t0)))   # ~15 checks a second
+        except Exception as e:
+            log.exception("hand menu failed")
+            self.bus.notify.emit("Hand menu", f"Stopped: {e}")
+        finally:
+            self._gesture_cam = None
+            if own is not None and not self.camera_still_used(own, "gesture"):
+                own.stop()
+            self.bus.gesture_state.emit(None)
+            self.bus.gestures_changed.emit(False)
+            log.info("hand menu off")
+
+    def run_gesture_action(self, item: dict):
+        """Something was picked in the hand menu (called from the gesture thread)."""
+        a = item.get("action") or {}
+        t = a.get("type")
+        log.info("hand menu: %s", item.get("label"))
+        if t == "listen":
+            self.trigger("hotkey")
+        elif t == "stop":
+            self._call(self._stop_now)
+        elif t == "prompt":
+            self.trigger("remote", prompt=str(a.get("prompt", "")), with_screen=bool(a.get("with_screen", False)))
+        elif t == "keys":
+            import pyautogui
+            keys = list(a.get("keys") or [])
+            pyautogui.hotkey(*keys) if len(keys) > 1 else pyautogui.press(keys[0])
+        elif t == "tool":
+            async def run():
+                res, err = await self.registry.execute(str(a.get("name")), dict(a.get("args") or {}), self.ctx)
+                self.bus.status.emit(str(res)[:120])
+            self._call(lambda: asyncio.ensure_future(run()))
+        elif t == "open_url":
+            webbrowser.open(str(a.get("url")))
+        elif t == "open_app":
+            self._call(lambda: asyncio.ensure_future(self.registry.execute("open_application",
+                                                                          {"name": str(a.get("target"))}, self.ctx)))
+
+    # ------------------------------------------------------------ one webcam, shared
+    def running_camera(self):
+        """The webcam if someone already has it open (video conversation, security mode, hand menu)."""
+        guard = getattr(self, "guard", None)
+        for c in (self.camera, getattr(guard, "cam", None), getattr(self, "_gesture_cam", None)):
+            if c is not None and c.running:
+                return c
+        return None
+
+    def camera_still_used(self, cam, releasing: str) -> bool:
+        """Whether anyone but `releasing` ("video" / "guard" / "gesture") still uses this camera."""
+        guard = getattr(self, "guard", None)
+        users = {"video": self.camera, "guard": guard.cam if guard is not None and guard.on else None,
+                 "gesture": getattr(self, "_gesture_cam", None)}
+        return any(c is cam for who, c in users.items() if who != releasing)
+
     async def _set_video(self, on: bool, announce: bool = False):
         from . import vision
         ccfg = self.cfg.get("camera") or {}
         guard = getattr(self, "guard", None)
-        if on and (self.camera is None or not self.camera.running) and guard is not None and guard.cam is not None                 and guard.cam.running:
-            self.camera = guard.cam                      # security mode already has the camera open: share it
-            self.ctx.extra["camera"] = guard.cam
+        shared = self.running_camera()
+        if on and (self.camera is None or not self.camera.running) and shared is not None:
+            self.camera = shared                         # security mode / the hand menu has it open: share it
+            if shared.faceid is None:
+                shared.faceid = self.ctx.extra.get("faceid")
+            self.ctx.extra["camera"] = shared
             self.bus.video_changed.emit(True)
-            log.info("video conversation on (camera shared with security mode)")
+            log.info("video conversation on (camera shared)")
             if announce:
                 await self._say_and_wait(self.lang.t("camera_on", name=""))
         elif on and (self.camera is None or not self.camera.running):
@@ -197,7 +307,7 @@ class Orchestrator:
         elif not on and self.camera is not None:
             cam, self.camera = self.camera, None
             self.ctx.extra.pop("camera", None)
-            if not (guard is not None and guard.on and guard.cam is cam):   # security mode still needs it
+            if not self.camera_still_used(cam, "video"):  # security mode / the hand menu may still need it
                 await asyncio.to_thread(cam.stop)
             self.bus.video_changed.emit(False)
             log.info("video conversation off")
@@ -995,12 +1105,20 @@ class Orchestrator:
     # ------------------------------------------------------------ confirmation
     async def _confirm(self, description: str) -> bool:
         self.set_state(State.CONFIRM)
+        # ready for the answer at once: a click (or the phone's button) counts even while Kav is still
+        # reading the request out, and cuts the reading short
+        fut = self._confirm_future = self.loop.create_future()
         self.bus.confirm_request.emit(description)
         self.bus.show_window.emit()
-        await self.speaker.wait_done()
-        await self._say_and_wait(self.lang.t("confirm_prompt"))
-        fut = self._confirm_future = self.loop.create_future()
-        voice = asyncio.create_task(self._voice_confirm())
+        reading = True
+
+        async def read_then_listen():
+            nonlocal reading
+            await self.speaker.wait_done()
+            await self._say_and_wait(self.lang.t("confirm_prompt"))
+            reading = False
+            return await self._voice_confirm()       # by voice only after the reading (no self-echo)
+        voice = asyncio.create_task(read_then_listen())
 
         def from_voice(t: asyncio.Task):
             if not fut.done() and not t.cancelled() and t.exception() is None and t.result() is not None:
@@ -1012,6 +1130,8 @@ class Orchestrator:
             ok = False
         finally:
             voice.cancel()
+            if reading:
+                self.speaker.interrupt()             # answered mid-sentence: stop reading
             self._confirm_future = None
             self.bus.confirm_done.emit()
         if not ok:

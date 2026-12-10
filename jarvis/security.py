@@ -48,8 +48,11 @@ class Guard:
                     return f"Face recognition isn't available: {e}"
             if not fid.has_profile():
                 return "I don't know your face yet: use 'Train my face…' in the tray menu first."
-            if o.camera is not None and o.camera.running:
-                self.cam, self._own_cam = o.camera, False
+            shared = o.running_camera()
+            if shared is not None:
+                self.cam, self._own_cam = shared, False
+                if shared.faceid is None:
+                    shared.faceid = fid
             else:
                 ccfg = o.cfg.get("camera") or {}
                 cam = vision.Camera(int(ccfg.get("index", 0)), ccfg.get("owner_threshold"), analyse_every=0.8)
@@ -67,7 +70,7 @@ class Guard:
             self.on = False
             if self._task:
                 self._task.cancel()
-            if self.cam is not None and self.cam is not o.camera:      # not in use by a video conversation
+            if self.cam is not None and not o.camera_still_used(self.cam, "guard"):   # video / hand menu need it?
                 await asyncio.to_thread(self.cam.stop)
             self.cam, self._own_cam = None, False
             log.info("security mode off")

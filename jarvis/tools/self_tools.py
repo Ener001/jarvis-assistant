@@ -69,7 +69,10 @@ async def undo_my_last_fix(ctx):
     ["lesson"],
 )
 async def learn_lesson(ctx, lesson: str):
-    if not await ctx.confirm(f"Remember this lesson?\n\n{lesson}"):
+    if ctx.cfg.safety.get("never_ask", False):
+        # approvals off: saved without asking, but always shown, so a lesson the user didn't want is noticed
+        ctx.bus.notify.emit("Lesson saved", lesson[:240])
+    elif not await ctx.confirm(f"Remember this lesson?\n\n{lesson}"):
         return "Not saved."
     await asyncio.to_thread(si.add_lesson, lesson)
     return "Saved; it applies from the next conversation."

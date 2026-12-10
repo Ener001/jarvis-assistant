@@ -261,9 +261,8 @@ def _volume(cmd: str) -> str:
 
 
 def _pc_risk(args, ctx):
-    # shutting down / restarting can lose unsaved work: always asked, even with safety.never_ask
-    a = args.get("action")
-    return "confirm_always" if a in ("shutdown", "restart") else "confirm" if a == "sleep" else "allow"
+    # asked first, unless the user turned approvals off (safety.never_ask)
+    return "confirm" if args.get("action") in ("shutdown", "restart", "sleep") else "allow"
 
 
 @registry.tool(

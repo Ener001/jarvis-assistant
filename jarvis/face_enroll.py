@@ -38,10 +38,13 @@ def main() -> int:
         if not ok:
             continue
         faces = fid.detect(frame)
-        view = frame.copy()
+        mirror = bool((cfg.get("camera") or {}).get("mirror", True))
+        view = cv2.flip(frame, 1) if mirror else frame.copy()     # like a mirror: easier to centre your face
         msg = f"{len(embeddings)}/{SAMPLES}"
         if len(faces) == 1:
             x, y, w, h = (int(v) for v in faces[0][:4])
+            if mirror:
+                x = view.shape[1] - x - w
             cv2.rectangle(view, (x, y), (x + w, y + h), (80, 200, 80), 2)
             if time.time() - last > 0.35:
                 embeddings.append(fid.embed(frame, faces[0]))

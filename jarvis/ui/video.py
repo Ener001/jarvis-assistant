@@ -48,7 +48,8 @@ class VideoWindow(QWidget):
         frame, faces = cam.latest()
         if frame is None:
             return
-        img = vision.annotate(frame, faces, self.owner_name, self.stranger)
+        mirror = bool((self.orch.cfg.get("camera") or {}).get("mirror", True))
+        img = vision.annotate(frame, faces, self.owner_name, self.stranger, mirror)
         h, w = img.shape[:2]
         rgb = img[:, :, ::-1].copy()
         q = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888)

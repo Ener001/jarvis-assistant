@@ -197,9 +197,18 @@ safety:
 # (python -m jarvis.face_enroll). The face profile stays on this PC.
 camera:
   index: 0                        # which webcam (0 = the first one)
+  mirror: true                    # preview shown like a mirror (what Kav itself sees is not flipped, so text stays readable)
   attach_frames: true             # send a webcam frame with each question while the camera is on
   max_long_edge: 768
   owner_threshold: null           # face match threshold (0..1); null = the value saved at enrollment (0.40)
+
+# Hand menu: open your palm to the webcam -> a ring of options on the screen. Point with your index finger,
+# pinch (thumb + index) or keep pointing ~1 s to pick, make a fist to close. Tray -> "Hand menu (camera)".
+gestures:
+  enabled: false                  # start it with Kav
+  items: []                       # [] = the built-in set; or your own, each {icon, label, action} where action is
+                                  # {type: listen | stop | prompt (prompt, with_screen) | keys (keys: [..]) |
+                                  #  tool (name, args) | open_url (url) | open_app (target)}
 
 # Voice commands handled locally (no LLM round-trip). Matched fuzzily against what you say.
 # action.type: open_app | open_url | powershell | keys | prompt   (open_app target: one app, a list, or a full .exe path)

@@ -235,6 +235,25 @@ def main():
     bus.video_changed.connect(on_video)
     menu.addAction(video_action)
 
+    # hand menu: open your palm to the webcam, point with the index finger, pinch to pick, fist to close
+    from .ui.gesture_menu import GestureMenu
+    tr = orch.lang.stt_language == "tr"
+    gesture_menu = GestureMenu(orch.gesture_items(),
+                               "Göster ve tut ya da parmaklarını birleştir · yumruk = kapat" if tr else
+                               "Point and hold, or pinch · fist = close")
+    orch.gesture_hit = gesture_menu.hit
+    bus.gesture_state.connect(gesture_menu.show_state)
+    gesture_action = QAction("Hand menu (camera)", menu, checkable=True, checked=False)
+    gesture_action.toggled.connect(orch.set_gestures)
+
+    def on_gestures(on: bool):
+        gesture_action.blockSignals(True)
+        gesture_action.setChecked(on)
+        gesture_action.blockSignals(False)
+    bus.gestures_changed.connect(on_gestures)
+    if (cfg.get("gestures") or {}).get("enabled", False):
+        QTimer.singleShot(3000, lambda: orch.set_gestures(True))
+
     def connect_phone():
         from .ui.phone_dialog import PhoneDialog
         dlg = PhoneDialog(orch, int((cfg.get("remote") or {}).get("port", 18765)))
@@ -426,6 +445,8 @@ def main():
     nice.item(text_action, "text", "", "Status, what you said and the answer under the orb")
     nice.item(hud_action, "hud", key("hud"), "Clock, weather, schedule, calls and system on the screen edge")
     nice.item(video_action, "video", "", f"{cfg.assistant_name} sees you through the webcam")
+    nice.item(gesture_action, "video", "", "Open your palm to the webcam: a menu opens; point, pinch or hold to pick, "
+                                           "fist to close")
     nice.item(watch_action, "show", "", "Sees what you show and scroll through, not just one screenshot "
                                         "(sent only with your next request)")
     place_menu = nice.submenu("Position", "", "Where the orb sits on the screen")
@@ -486,6 +507,7 @@ def main():
         window.orb.set_theme(mode)
         nice.set_theme(mode)
         hud.set_theme(mode)
+        gesture_menu.set_theme(mode)
         tray.setToolTip(cfg.assistant_name + {"girlfriend": " · girlfriend mode", "private": " · PRIVATE MODE"}.get(mode, ""))
     bus.mode_changed.connect(on_mode)
     saved_mode = settings.value("mode", "jarvis", type=str)

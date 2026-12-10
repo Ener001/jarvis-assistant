@@ -215,12 +215,17 @@ def jpeg_block(frame: np.ndarray, max_long_edge: int = 768, quality: int = 80) -
                                         "data": base64.b64encode(buf.tobytes()).decode()}}
 
 
-def annotate(frame: np.ndarray, faces: list[Face], owner_name: str, stranger: str) -> np.ndarray:
-    """Boxes and names drawn on a copy of the frame (for the preview window)."""
+def annotate(frame: np.ndarray, faces: list[Face], owner_name: str, stranger: str,
+             mirror: bool = False) -> np.ndarray:
+    """Boxes and names drawn on a copy of the frame (for the preview window). mirror: shown like a mirror
+    (turn right, the picture turns right too); the names stay readable."""
     import cv2
-    img = frame.copy()
+    img = cv2.flip(frame, 1) if mirror else frame.copy()
+    width = img.shape[1]
     for f in faces:
         x, y, w, h = f.box
+        if mirror:
+            x = width - x - w
         color = (80, 200, 80) if f.is_owner else (60, 60, 230) if f.score >= 0 else (200, 200, 200)
         label = (owner_name or "Owner") if f.is_owner else stranger if f.score >= 0 else "?"
         cv2.rectangle(img, (x, y), (x + w, y + h), color, 2)
