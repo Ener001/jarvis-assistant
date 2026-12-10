@@ -49,6 +49,12 @@ background:                       # long research tasks that run while you keep 
   max_fetches: 4
   max_page_tokens: 6000           # text kept from each fetched page (a whole page can be 50k+ tokens)
 
+location:
+  # get_location: the phone's GPS while the phone app is connected (the browser asks once), else this PC's
+  # Windows location. place_names looks the coordinates up on OpenStreetMap to get the street / city name;
+  # false keeps them on this PC (the assistant then only gets coordinates).
+  place_names: true
+
 pro:
   # Menu -> Personality -> Account -> "Claude Pro": answer with your Claude subscription (Pro / Max) instead of
   # API tokens, through your own Claude Code CLI. Sign it in once:  claude setup-token  and put the token it

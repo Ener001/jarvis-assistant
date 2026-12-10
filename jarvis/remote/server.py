@@ -156,6 +156,14 @@ class RemoteServer:
         await ws.prepare(request)
         await self.kick()                                # one phone at a time
         client = self.client = Client(ws, asyncio.get_running_loop())
+        from .. import location
+
+        def ask_phone(c=client):                         # get_location wants a fresh GPS fix
+            if self.client is not c:
+                return False
+            c.send_event(type="locate")
+            return True
+        location.ask_phone = ask_phone
         sender = asyncio.create_task(client.sender())
         log.info("phone connected")
         client.send_event(type="hello", name=self.cfg.assistant_name, state=self.orch.state.value)
@@ -182,6 +190,8 @@ class RemoteServer:
                 client.in_call = False
                 self.orch.remote_end(client)
             if self.client is client:
+                from .. import location
+                location.ask_phone = None
                 self.client = None
             sender.cancel()
             log.info("phone disconnected")
@@ -217,5 +227,8 @@ class RemoteServer:
             client.send_event(type="listen_calls", on=self.listen_calls, changed=bool(m.get("user")))
         elif t == "confirm":
             o._resolve_confirm(bool(m.get("ok")))
+        elif t == "location":
+            from .. import location
+            location.set_phone(m.get("lat"), m.get("lon"), m.get("acc"))
         elif t == "ping":
             client.send_event(type="pong")

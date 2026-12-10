@@ -91,6 +91,7 @@ function connect() {
   ws.onopen = () => {
     connected = true; retry = 1000; updateButtons();
     if (listen !== null) send({ type: "listen_calls", on: listen !== "0" });
+    startLocation();
   };
   ws.onmessage = (e) => (typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playPcm(e.data));
   ws.onclose = (e) => {
@@ -105,8 +106,30 @@ function connect() {
 
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 
+// ---------------------------------------------------------------- location (for "where am I", nearby, weather)
+let locWatch = null, lastLoc = null;
+function sendLocation(pos, force) {
+  const c = pos.coords, now = Date.now();
+  const moved = lastLoc ? Math.hypot((c.latitude - lastLoc.lat) * 111000,
+                                     (c.longitude - lastLoc.lon) * 111000 * Math.cos(c.latitude * Math.PI / 180)) : 1e9;
+  if (!force && lastLoc && now - lastLoc.t < 60000 && moved < 50) return;   // at most once a minute unless moved
+  lastLoc = { lat: c.latitude, lon: c.longitude, t: now };
+  send({ type: "location", lat: c.latitude, lon: c.longitude, acc: Math.round(c.accuracy || 0) });
+}
+function startLocation() {
+  if (!("geolocation" in navigator) || locWatch !== null) return;
+  locWatch = navigator.geolocation.watchPosition((p) => sendLocation(p, false), () => {},
+                                                 { enableHighAccuracy: true, maximumAge: 60000, timeout: 30000 });
+}
+function locateNow() {
+  if (!("geolocation" in navigator)) return;
+  navigator.geolocation.getCurrentPosition((p) => sendLocation(p, true), () => {},
+                                           { enableHighAccuracy: true, maximumAge: 15000, timeout: 8000 });
+}
+
 function onEvent(ev) {
   switch (ev.type) {
+    case "locate": locateNow(); break;
     case "hello": $("name").textContent = ev.name || "Jarvis"; document.title = ev.name || "Jarvis"; setState(ev.state); break;
     case "state": setState(ev.value); break;
     case "transcript": $("you").textContent = ev.text ? `“${ev.text}”` : ""; break;

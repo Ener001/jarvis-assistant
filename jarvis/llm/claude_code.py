@@ -11,6 +11,7 @@ Nothing here reads or copies the subscription's login: the CLI signs in by itsel
 from __future__ import annotations
 
 import asyncio
+import collections
 import glob
 import json
 import logging
@@ -66,55 +67,86 @@ def find_claude(cfg) -> str | None:
 
 # ---------------------------------------------------------------- MCP bridge (Kav's tools for Claude Code)
 class McpBridge:
-    """A minimal MCP server (Streamable HTTP, JSON responses) on 127.0.0.1 that offers Kav's tool registry.
-    Only reachable from this PC, and only with the random path token."""
+    """Kav's tool registry as an MCP server for Claude Code. Claude Code starts jarvis.llm.mcp_relay (stdio),
+    which connects back here over a socket on 127.0.0.1 and must first send the one-time key. (Claude Code's
+    own HTTP client kept rejecting local HTTP replies, so no HTTP.)"""
 
     def __init__(self, registry):
         self.registry = registry
-        self.token = secrets.token_urlsafe(24)
+        self.key = secrets.token_urlsafe(24)
         self.ctx = None                  # the current turn's ToolContext (set by the agent)
         self.cb: AgentCallbacks | None = None
         self.port = 0
-        self._runner = None
+        self._server: asyncio.base_events.Server | None = None
+        self._one_at_a_time = asyncio.Lock()            # like the API path: confirmations must not overlap
+        self._running: set[asyncio.Task] = set()
 
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/mcp/{self.token}"
+    def cancel_tools(self):
+        """The turn was stopped (Alt+Space, a new request): stop the tools it started, as the API path does."""
+        for t in list(self._running):
+            t.cancel()
+
+    def mcp_config(self) -> str:
+        import sys
+        exe = sys.executable                            # pythonw: no console window pops up for the relay
+        if exe.lower().endswith("python.exe") and Path(exe[:-len("python.exe")] + "pythonw.exe").exists():
+            exe = exe[:-len("python.exe")] + "pythonw.exe"
+        return json.dumps({"mcpServers": {"kav": {
+            "type": "stdio", "command": exe, "args": ["-m", "jarvis.llm.mcp_relay"],
+            "env": {"KAV_BRIDGE_PORT": str(self.port), "KAV_BRIDGE_KEY": self.key,
+                    "PYTHONPATH": str(ROOT_DIR)}}}})
 
     async def start(self):
-        if self._runner is not None:
+        if self._server is not None:
             return
-        from aiohttp import web
-        app = web.Application(client_max_size=32 << 20)
-        app.router.add_post("/mcp/{token}", self._post)
-        app.router.add_get("/mcp/{token}", lambda r: web.Response(status=405))
-        app.router.add_delete("/mcp/{token}", lambda r: web.Response(status=200))
-        self._runner = web.AppRunner(app, access_log=None)
-        await self._runner.setup()
-        site = web.TCPSite(self._runner, "127.0.0.1", 0)
-        await site.start()
-        self.port = site._server.sockets[0].getsockname()[1]
+        self._server = await asyncio.start_server(self._conn, "127.0.0.1", 0, limit=64 << 20)
+        self.port = self._server.sockets[0].getsockname()[1]
         log.info("tool bridge for Claude Code on 127.0.0.1:%s", self.port)
 
     async def stop(self):
-        if self._runner is not None:
-            await self._runner.cleanup()
-            self._runner = None
+        if self._server is not None:
+            self._server.close()
+            self._server = None
 
-    async def _post(self, request):
-        from aiohttp import web
-        if not secrets.compare_digest(request.match_info.get("token", ""), self.token):
-            return web.Response(status=403)
+    async def _conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         try:
-            msg = await request.json()
+            first = (await reader.readline()).strip().decode(errors="replace")
+            if not secrets.compare_digest(first, self.key):
+                return
+            lock = asyncio.Lock()
+
+            async def answer(msg):
+                res = await self._handle_any(msg)
+                if res is not None:
+                    async with lock:
+                        writer.write((json.dumps(res) + "\n").encode())
+                        await writer.drain()
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                task = asyncio.create_task(answer(msg))   # tool calls may run long; keep reading
+                self._running.add(task)
+                task.add_done_callback(self._running.discard)
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
         except Exception:
-            return web.json_response({"jsonrpc": "2.0", "id": None,
-                                      "error": {"code": -32700, "message": "parse error"}})
-        if isinstance(msg, list):                      # a batch
+            log.exception("tool bridge connection failed")
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _handle_any(self, msg):
+        if isinstance(msg, list):
             out = [r for r in [await self._handle(m) for m in msg] if r is not None]
-            return web.json_response(out) if out else web.Response(status=202)
-        res = await self._handle(msg)
-        return web.json_response(res) if res is not None else web.Response(status=202)
+            return out or None
+        return await self._handle(msg)
 
     async def _handle(self, msg: dict):
         method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
@@ -144,11 +176,15 @@ class McpBridge:
         if self.ctx is None:
             return {"content": [{"type": "text", "text": "Not available outside a conversation turn."}],
                     "isError": True}
-        if self.cb:
-            self.cb.on_tool_start(name, args)
-        content, is_error = await self.registry.execute(name, args, self.ctx)
-        if self.cb:
-            self.cb.on_tool_end(name, is_error)
+        async with self._one_at_a_time:
+            ctx, cb = self.ctx, self.cb
+            if ctx is None:
+                return {"content": [{"type": "text", "text": "The turn was stopped; not run."}], "isError": True}
+            if cb:
+                cb.on_tool_start(name, args)
+            content, is_error = await self.registry.execute(name, args, ctx)
+            if cb:
+                cb.on_tool_end(name, is_error)
         return {"content": _to_mcp(content), "isError": bool(is_error)}
 
 
@@ -230,7 +266,7 @@ class ClaudeCodeAgent:
         exe = find_claude(self.cfg)
         if not exe:
             raise ProUnavailable("cli", "Claude Code isn't installed (or set pro.claude_path in config.yaml).")
-        mcp = json.dumps({"mcpServers": {"kav": {"type": "http", "url": self.bridge.url}}})
+        mcp = self.bridge.mcp_config()
         args = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--system-prompt", self._system(), "--tools", "",
                 "--mcp-config", mcp, "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
@@ -243,16 +279,33 @@ class ClaudeCodeAgent:
         env = dict(os.environ)
         for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
             env.pop(k, None)                            # never bill API tokens from here: the subscription only
+        env["MCP_TOOL_TIMEOUT"] = str(3 * 3600 * 1000)  # a WhatsApp call can last a long time
+        env["MCP_TIMEOUT"] = "30000"
+        env["ENABLE_TOOL_SEARCH"] = "false"             # Kav's tools always in front of the model, not deferred
+        env["MAX_MCP_OUTPUT_TOKENS"] = "50000"
         work = ROOT_DIR / "data" / "claude-code"
         work.mkdir(parents=True, exist_ok=True)
         self._proc = await asyncio.create_subprocess_exec(
             *args, cwd=str(work), env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, limit=32 << 20,
             creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+        self._stderr = collections.deque(maxlen=60)
+        asyncio.create_task(self._drain_stderr(self._proc))   # a full stderr pipe would freeze Claude Code
         log.info("Claude Code (subscription) started: %s, model %s%s", Path(exe).parent.name,
                  CLI_MODELS.get(self.model, self.model), f", resuming {self.session_id[:8]}" if self.session_id else "")
 
+    async def _drain_stderr(self, proc):
+        try:
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    break
+                self._stderr.append(line.decode(errors="replace").rstrip())
+        except Exception:
+            pass
+
     def _kill(self):
+        self.bridge.cancel_tools()
         p, self._proc = self._proc, None
         if p is not None and p.returncode is None:
             try:
@@ -265,7 +318,8 @@ class ClaudeCodeAgent:
         while True:
             raw = await self._proc.stdout.readline()
             if not raw:                                 # the process ended
-                err = (await self._proc.stderr.read()).decode(errors="replace")[-800:]
+                await asyncio.sleep(0.2)                 # let the stderr reader catch the last lines
+                err = "\n".join(self._stderr)[-800:]
                 self._proc = None
                 raise self._classify(err or "Claude Code stopped.", "cli")
             try:
@@ -275,6 +329,10 @@ class ClaudeCodeAgent:
             t = ev.get("type")
             if t == "system" and ev.get("session_id"):
                 self.session_id = ev["session_id"]
+                if ev.get("subtype") == "init" and not any(str(x).startswith("mcp__kav__") for x in ev.get("tools") or []):
+                    # without its tools the model would only write tool calls out as text: don't answer like that
+                    raise self._classify("Kav's tools didn't load in Claude Code (" +
+                                         json.dumps(ev.get("mcp_servers"))[:200] + ").", "cli")
             elif t == "stream_event":
                 e = ev.get("event") or {}
                 if e.get("type") == "content_block_delta" and (e.get("delta") or {}).get("type") == "text_delta":

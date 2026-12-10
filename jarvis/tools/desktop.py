@@ -313,3 +313,16 @@ def get_clipboard(ctx) -> str:
         return "(clipboard has no text)"
     finally:
         win32clipboard.CloseClipboard()
+
+
+@registry.tool("get_location",
+               "Where the user is right now: place name (street, district, city, country), coordinates, accuracy "
+               "and a map link. Uses the phone's GPS while the user talks through the phone app, otherwise this "
+               "PC's Windows location. Use it for 'where am I', nearby places, weather, directions or travel time "
+               "(then search the web with the place name).",
+               {"source": {"type": "string", "enum": ["auto", "phone", "pc"],
+                           "description": "auto (default): phone if it's connected, else the PC."}})
+def get_location(ctx, source: str = "auto") -> str:
+    from .. import location
+    lang = "tr" if str(ctx.cfg.get("language_mode", "tr")) == "tr" else "en"
+    return location.where(ctx.cfg, lang, source or "auto")

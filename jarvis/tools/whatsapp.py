@@ -297,7 +297,10 @@ def _open_chat(target: str) -> str:
     if not BACKGROUND:
         w.set_focus()
     digits = re.sub(r"[^\d]", "", target)
-    if len(digits) >= 8 and re.fullmatch(r"[\d\s+()\-]+", target.strip()):
+    by_number = len(digits) >= 8 and re.fullmatch(r"[\d\s+()\-]+", target.strip())
+    before = None
+    if by_number:
+        before = _open_chat_title()             # to notice WhatsApp staying on the old chat
         user_fg = _user_window()
         os.startfile(f"whatsapp://send?phone={digits}")
         time.sleep(3)
@@ -328,10 +331,30 @@ def _open_chat(target: str) -> str:
         if b is not None:
             t = b.window_text() or ""
             _clear_search()                  # back to the normal chat list (the inbox watcher reads it)
-            return next(t[len(p):].strip() for p in prefixes if t.startswith(p))
+            title = next(t[len(p):].strip() for p in prefixes if t.startswith(p))
+            if by_number:
+                # A number that isn't on WhatsApp leaves the previous chat open: never take that one for it.
+                shown_digits = re.sub(r"[^\d]", "", title)
+                wrong = (len(shown_digits) >= 8 and not (shown_digits.endswith(digits[-9:]) or
+                                                         digits.endswith(shown_digits[-9:])))
+                if wrong or (before is not None and title == before and not shown_digits.endswith(digits[-9:])):
+                    raise ToolError(f"WhatsApp couldn't open a chat for {target} (the number may not be on "
+                                    "WhatsApp, or be mistyped). Nothing was sent or called.")
+            return title
         time.sleep(0.7)
     _clear_search()
     raise ToolError(f"Couldn't open a WhatsApp chat for {target!r}.")
+
+
+def _open_chat_title() -> str | None:
+    """The name of the chat open right now, if any."""
+    try:
+        b = _find(_main_window(), "Button", lambda n: n.startswith(("Contact info ", "Group info ", "Kişi bilgisi ",
+                                                                     "Grup bilgisi ")))
+        t = (b.window_text() or "") if b is not None else ""
+        return t.split(" ", 2)[-1].strip() if t else None
+    except Exception:
+        return None
 
 
 def _clear_search():
@@ -1262,6 +1285,8 @@ def _resolve_contact(ctx, contact: str) -> str:
     names = {normalize(k): v for k, v in contacts.items()}
     if key in names:
         return str(names[key])
+    if sum(c.isdigit() for c in contact) >= 6:      # a phone number: exactly that number, never a "close" contact
+        return contact
     m = difflib.get_close_matches(key, list(names), n=1, cutoff=0.8)
     return str(names[m[0]]) if m else contact
 
