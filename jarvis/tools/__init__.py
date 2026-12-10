@@ -101,6 +101,8 @@ class ToolRegistry:
         decision = tool.risk(args, ctx) if callable(tool.risk) else ("confirm" if tool.risk == "confirm" else "allow")
         if decision == "confirm" and (ctx.cfg.safety.get("never_ask", False) or ctx.extra.get("mode") == "private"):
             decision = "allow"           # safety.never_ask: just do it (blocked actions still never run)
+        if decision == "confirm_always":
+            decision = "confirm"         # asked whatever never_ask says (e.g. shutting the PC down)
         if decision == "block":
             ctx.audit.write(tool=name, args=args, decision="blocked")
             return "BLOCKED by the safety policy. Do not retry this or a variant of it; tell the user.", True
