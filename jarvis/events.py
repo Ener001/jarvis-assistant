@@ -38,6 +38,7 @@ class Bus(QObject):
     restart_requested = Signal()         # self-repair: relaunch Jarvis to load the fixed code
     language_changed = Signal(str)       # tr / en / auto (the menu follows a spoken "speak English")
     screen_watch_changed = Signal(bool)  # active screen watching on / off (the menu follows)
+    backend_changed = Signal(str)        # pro (Claude subscription) / api (tokens); the menu follows
     mode_changed = Signal(str)           # personality mode: jarvis | girlfriend | private (UI theme follows)
     security_changed = Signal(bool)      # security mode (webcam guard) on/off
     hud_changed = Signal(bool)           # HUD panels shown/hidden

@@ -49,6 +49,15 @@ background:                       # long research tasks that run while you keep 
   max_fetches: 4
   max_page_tokens: 6000           # text kept from each fetched page (a whole page can be 50k+ tokens)
 
+pro:
+  # Menu -> Personality -> Account -> "Claude Pro": answer with your Claude subscription (Pro / Max) instead of
+  # API tokens, through your own Claude Code CLI. Sign it in once:  claude setup-token  and put the token it
+  # prints into .env as CLAUDE_CODE_OAUTH_TOKEN=...  (or: claude auth login). When the usage runs out, Kav asks
+  # before switching to API tokens.
+  default: pro                    # pro | api (what the menu starts with)
+  claude_path: ""                 # empty = find it (PATH, or the copy inside the Claude desktop app)
+  effort: low
+
 stt:
   engine: faster_whisper
   model: auto                     # auto = language pack default (small.en for English). tiny/base/small/medium/large-v3

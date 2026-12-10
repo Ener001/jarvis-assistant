@@ -230,6 +230,12 @@ class Orchestrator:
             self.mode = mode                         # before startup: applied once the agent exists
         self._call(lambda: asyncio.ensure_future(self._set_mode(mode)))
 
+    def set_backend(self, backend: str):
+        """pro = answer with the Claude subscription (Claude Code), api = API tokens. Thread-safe."""
+        self._backend = backend
+        if hasattr(self, "agent") and hasattr(self.agent, "set_backend"):
+            self._call(lambda: self.agent.set_backend(backend))
+
     def set_brain(self, brain: str):
         """fast (Haiku) / balanced (Sonnet) / smart (Opus), from the menu. Thread-safe."""
         self._brain = brain
@@ -377,6 +383,9 @@ class Orchestrator:
         self.agent = make_agent(cfg, agent_lang, self.registry)
         if getattr(self, "_brain", None) and hasattr(self.agent, "set_model"):
             self.agent.set_model(self._brain)        # picked in the menu before startup finished
+        if hasattr(self.agent, "set_backend"):
+            self.agent.on_backend = self.bus.backend_changed.emit   # e.g. switched to API after the Pro limit
+            self.agent.set_backend(getattr(self, "_backend", None) or "api")
         self.ctx = ToolContext(cfg=cfg, bus=self.bus, audit=self.audit, confirm=self._confirm)
         self.stt = make_stt(cfg, self.lang, self.extra_langs)
         self.ctx.extra["stt"] = self.stt      # tools that transcribe audio (e.g. WhatsApp replies)

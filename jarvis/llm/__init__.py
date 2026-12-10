@@ -130,5 +130,6 @@ def persona_text(cfg, mode: str = "jarvis") -> str:
 def make_agent(cfg, lang, registry) -> Agent:
     if cfg.llm.provider == "anthropic":
         from .claude import ClaudeAgent
-        return ClaudeAgent(cfg, lang, registry)
+        from .claude_code import SwitchableAgent
+        return SwitchableAgent(cfg, lang, registry, ClaudeAgent(cfg, lang, registry))   # API or Claude Pro
     raise ValueError(f"LLM provider {cfg.llm.provider!r} is not implemented (see jarvis/llm/__init__.py)")

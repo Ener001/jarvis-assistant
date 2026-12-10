@@ -330,6 +330,25 @@ def main():
     female_action.toggled.connect(lambda on: (orch.set_female_voice(on), settings.setValue("female_voice", on)))
     orch.set_female_voice(female_on)
 
+    backends = QActionGroup(menu)
+    backends.setExclusive(True)
+    backend_actions = {}
+    for k_key, k_text in (("pro", "Claude Pro (subscription)"), ("api", "API tokens")):
+        a = QAction(k_text, menu, checkable=True)
+        a.setActionGroup(backends)
+        a.triggered.connect(lambda _=False, k=k_key: (orch.set_backend(k), settings.setValue("backend", k)))
+        backend_actions[k_key] = a
+    saved_backend = settings.value("backend", (cfg.get("pro") or {}).get("default", "pro"), type=str)
+    saved_backend = saved_backend if saved_backend in backend_actions else "pro"
+    backend_actions[saved_backend].setChecked(True)
+    orch.set_backend(saved_backend)
+
+    def on_backend(k: str):                         # switched by itself (Pro limit -> you said yes to API)
+        if k in backend_actions:
+            backend_actions[k].setChecked(True)
+            settings.setValue("backend", k)
+    bus.backend_changed.connect(on_backend)
+
     brains = QActionGroup(menu)
     brains.setExclusive(True)
     brain_actions = {}
@@ -425,6 +444,10 @@ def main():
     brain_menu = nice.submenu("Brain", "", "Fast is ~40x cheaper than Smart and enough for everyday commands")
     for a in brain_actions.values():
         brain_menu.addAction(a)
+    account_menu = nice.submenu("Account", "", "Claude Pro uses your subscription's usage instead of API tokens; "
+                                                "when it runs out, Kav asks before switching to tokens")
+    for a in backend_actions.values():
+        account_menu.addAction(a)
     nice.section("Modes")
     nice.item(sec_action, "security", "", "Lock the PC when you leave; photo alert if someone else uses it")
     nice.item(busy_action, "busy", "", f"{cfg.assistant_name} answers your WhatsApp calls and takes a message")
