@@ -326,3 +326,52 @@ def get_location(ctx, source: str = "auto") -> str:
     from .. import location
     lang = "tr" if str(ctx.cfg.get("language_mode", "tr")) == "tr" else "en"
     return location.where(ctx.cfg, lang, source or "auto")
+
+
+def _bluetooth_risk(args, ctx):
+    # turning the radio off can cut the user's own Bluetooth keyboard / mouse / headphones
+    return "confirm" if args.get("action") == "off" else "allow"
+
+
+@registry.tool("bluetooth",
+               "This PC's Bluetooth: status (on/off, paired devices, which are connected, battery %), turn it "
+               "on/off, connect or disconnect a paired audio device (headphones, earbuds, speaker, car). "
+               "`device` is the name as the user says it; it's matched to the paired list.",
+               {"action": {"type": "string", "enum": ["status", "on", "off", "connect", "disconnect"]},
+                "device": {"type": "string", "description": "For connect / disconnect: the device name"}},
+               ["action"], risk=_bluetooth_risk,
+               describe=lambda a: "Turn Bluetooth off (Bluetooth keyboards, mice and headphones disconnect)")
+def bluetooth(ctx, action: str, device: str = "") -> str:
+    from .. import bluetooth as bt
+    if action == "status":
+        return bt.status_text()
+    if action in ("on", "off"):
+        r = bt.radio("On" if action == "on" else "Off")
+        if "error" in r:
+            raise ToolError(f"Couldn't switch Bluetooth: {r['error']}")
+        return f"Bluetooth is now {r.get('state', '?').lower()}" + (
+            "" if r.get("result") in (None, "Allowed") else f" (Windows said: {r['result']})")
+    if bt.radio().get("state") != "On":
+        return "Bluetooth is off; turn it on first (action 'on')."
+    devs = bt.devices()
+    if not device.strip():
+        raise ToolError("Which device? Paired: " + ", ".join(d["name"] for d in devs))
+    d = bt.find(device, devs)
+    if d is None:
+        raise ToolError(f"No paired device like {device!r}. Paired: " + ", ".join(x["name"] for x in devs) +
+                        ". A new device has to be paired once in Windows Settings > Bluetooth.")
+    if d["kind"] not in ("audio", "other", "wearable"):
+        return (f"{d['name']} is a {d['kind']}; I can connect and disconnect audio devices (headphones, speakers). "
+                "Other devices connect by themselves when they're on and near.")
+    try:
+        changed = bt.connect(d) if action == "connect" else bt.disconnect(d)
+    except RuntimeError as e:
+        raise ToolError(f"{d['name']}: {e}")
+    import time
+    time.sleep(4 if action == "connect" else 1.5)
+    now = next((x for x in bt.devices() if x["address"] == d["address"]), d)
+    if action == "connect":
+        return (f"{d['name']} connected." if now["connected"] else
+                f"Asked {d['name']} to connect ({', '.join(changed) or 'audio'}); it isn't connected yet - "
+                "it must be switched on, nearby and not connected to another device (e.g. the phone).")
+    return f"{d['name']} disconnected." if not now["connected"] else f"Asked {d['name']} to disconnect; it may take a moment."
