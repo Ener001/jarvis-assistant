@@ -1,4 +1,4 @@
-"""Scheduled WhatsApp calls and meetings.
+"""Scheduled jobs: WhatsApp calls and meetings, timers, alarms and reminders.
 
 Jobs live in data/schedule.json, so they survive a restart. Jarvis has to be running on the PC at the time.
 A job that's more than `grace` late (the PC was off or asleep) isn't run; the user is told instead.
@@ -19,6 +19,25 @@ from .config import ROOT_DIR
 log = logging.getLogger(__name__)
 
 PATH = ROOT_DIR / "data" / "schedule.json"
+RINGS = ("timer", "alarm", "reminder")        # jobs that ring on this PC (and the phone) instead of calling
+
+
+def next_time(when: datetime, repeat: str) -> datetime | None:
+    """The next occurrence of a repeating alarm / reminder after `when`."""
+    if repeat in ("", "none", None):
+        return None
+    step = timedelta(days=7 if repeat == "weekly" else 1)
+    nxt = when + step
+    now = datetime.now()
+    while nxt <= now:                          # the PC was off for a while: the next one still ahead
+        nxt += step
+    if repeat == "weekdays":
+        while nxt.weekday() >= 5:
+            nxt += timedelta(days=1)
+    elif repeat == "weekends":
+        while nxt.weekday() < 5:
+            nxt += timedelta(days=1)
+    return nxt
 
 
 def parse_when(when: str) -> datetime:
@@ -83,7 +102,7 @@ class Scheduler:
                 await self._tick()
             except Exception:
                 log.exception("scheduler tick failed")
-            await asyncio.sleep(10)
+            await asyncio.sleep(1)                   # timers need to be on time
 
     async def _tick(self):
         now = datetime.now()
@@ -94,11 +113,19 @@ class Scheduler:
                 if when <= now:
                     self.jobs.remove(j)
                     (missed if now - when > self.grace else due).append(j)
+                    nxt = next_time(when, j.get("repeat", ""))
+                    if nxt is not None:                  # a repeating alarm: book the next one now
+                        self.jobs.append(dict(j, when=nxt.isoformat(timespec="minutes")))
             if due or missed:
+                self.jobs.sort(key=lambda j: j["when"])
                 self._save()
         for j in missed:
             log.warning("missed scheduled job (PC was off or asleep): %s", j)
-            self.notify("Missed", f"Didn't run the {j['kind']} planned for {j['when']} "
-                                  f"with {', '.join(j['contacts'])}: Jarvis wasn't running then.")
+            if j["kind"] in RINGS:
+                self.notify("Missed " + j["kind"], f"{j.get('label') or j['kind']} ({j['when']}): the PC was "
+                                                    "off or asleep then.")
+            else:
+                self.notify("Missed", f"Didn't run the {j['kind']} planned for {j['when']} "
+                                      f"with {', '.join(j['contacts'])}: Jarvis wasn't running then.")
         for j in due:
             asyncio.create_task(self.run(j))

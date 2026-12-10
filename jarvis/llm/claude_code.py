@@ -258,7 +258,9 @@ class ClaudeCodeAgent:
     def _system(self) -> str:
         return SYSTEM_PROMPT.format(name=self.cfg.assistant_name, reply_instruction=self.lang.reply_instruction,
                                     persona=persona_text(self.cfg, self.mode)) + lessons_prompt() + (
-            "\n\nYour tools are named mcp__kav__<tool> (e.g. mcp__kav__whatsapp_call); they are the only tools you have.")
+            "\n\nYour tools are named mcp__kav__<tool> (e.g. mcp__kav__whatsapp_call); besides them you only have "
+            "WebSearch / WebFetch for quick facts from the web (WebSearch mode 'standard' first; if the results "
+            "look old for something that changes daily, search once more with mode 'extended').")
 
     async def _ensure_process(self):
         if self._proc is not None and self._proc.returncode is None:
@@ -268,9 +270,11 @@ class ClaudeCodeAgent:
             raise ProUnavailable("cli", "Claude Code isn't installed (or set pro.claude_path in config.yaml).")
         mcp = self.bridge.mcp_config()
         args = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                "--include-partial-messages", "--system-prompt", self._system(), "--tools", "",
+                "--include-partial-messages", "--system-prompt", self._system(),
+                # Claude Code's own tools stay off except its read-only web search (part of the subscription)
+                "--tools", "WebSearch,WebFetch" if self.cfg.llm.get("web_search", True) else "",
                 "--mcp-config", mcp, "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
-                "--allowedTools", "mcp__kav", "--model", CLI_MODELS.get(self.model, self.model)]
+                "--allowedTools", "mcp__kav,WebSearch,WebFetch", "--model", CLI_MODELS.get(self.model, self.model)]
         effort = (self.cfg.get("pro") or {}).get("effort") or self.cfg.llm.get("effort")
         if effort:
             args += ["--effort", str(effort)]

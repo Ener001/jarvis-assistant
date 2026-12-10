@@ -22,6 +22,17 @@ BRAINS = {"fast": "claude-haiku-5-5", "balanced": "claude-sonnet-5-5", "smart": 
 PRICES = {"haiku": (0.10, 0.50, 0.01, 0.125), "sonnet": (2.0, 10.0, 0.10, 2.5), "opus": (4.0, 20.0, 0.20, 5.0)}
 
 
+def _join(parts: list[str]) -> str:
+    out = ""
+    for p in parts:
+        if p == "\x00":
+            if out and not out.endswith((" ", "\n")):
+                out += " "
+        else:
+            out += p.lstrip() if out.endswith(" ") and p.startswith(" ") else p
+    return out
+
+
 def _price(model: str):
     return next((p for k, p in PRICES.items() if k in model), PRICES["opus"])
 
@@ -44,6 +55,11 @@ class ClaudeAgent:
             "cache_control": {"type": "ephemeral"},
         }]
         self.tools = registry.specs()
+        if (cfg.llm.get("web_search", True)):
+            # quick facts (news, scores, prices, opening hours) answered in the conversation itself;
+            # long research still goes to start_background_task
+            self.tools = self.tools + [{"type": "web_search_20250305", "name": "web_search",
+                                        "max_uses": int(cfg.llm.get("web_search_max_uses", 3) or 3)}]
         self.mode = "jarvis"
         self.model = cfg.llm.model
         self.spent = 0.0                     # estimated $ since start (logged after every request)
@@ -145,10 +161,16 @@ class ClaudeAgent:
             if self._turn_seq != my_turn:      # a newer turn took over while this one was waiting
                 raise asyncio.CancelledError()
             self.messages.append({"role": "assistant", "content": response.content})
-            final_text += [b.text for b in response.content if b.type == "text"]
+            for b in response.content:
+                if b.type != "text":
+                    final_text.append("\x00")             # a web search between two texts
+                else:
+                    final_text.append(b.text)
 
             if response.stop_reason == "refusal":
                 raise RefusedError(getattr(response, "stop_details", None))
+            if response.stop_reason == "pause_turn":     # a long web search paused the turn: let it go on
+                continue
             tool_uses = [b for b in response.content if b.type == "tool_use"]
             if response.stop_reason == "max_tokens" and tool_uses:
                 # a truncated tool input parses as a partial object - never run it
@@ -157,7 +179,7 @@ class ClaudeAgent:
                      "content": "Output was cut off at max_tokens; tool not run."} for b in tool_uses]})
                 continue
             if not tool_uses:
-                return "".join(final_text)
+                return _join(final_text)
 
             results = []
             for block in tool_uses:   # sequential: confirmations must not overlap
@@ -172,14 +194,22 @@ class ClaudeAgent:
             if self._turn_seq != my_turn:
                 raise asyncio.CancelledError()
             self.messages.append({"role": "user", "content": results})
-        return "".join(final_text) + " (I stopped after too many steps.)"
+        return _join(final_text) + " (I stopped after too many steps.)"
 
     async def _stream_once(self, cb: AgentCallbacks):
         try:
             async with self.client.beta.messages.stream(**self._request_kwargs()) as stream:
+                said, searched = "", False
                 async for event in stream:
                     if event.type == "text":
                         cb.on_text(event.text)
+                        said = event.text or said
+                    elif event.type == "content_block_start":
+                        if getattr(event.content_block, "type", "") != "text":
+                            searched = True
+                        elif searched and said and not said.endswith((" ", "\n")):
+                            cb.on_text(" ")                # text before and after a web search: keep them apart
+                            said, searched = " ", False
                 msg = await stream.get_final_message()
             self._log_usage(msg)
             return msg

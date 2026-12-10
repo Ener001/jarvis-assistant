@@ -121,6 +121,29 @@ function startLocation() {
   locWatch = navigator.geolocation.watchPosition((p) => sendLocation(p, false), () => {},
                                                  { enableHighAccuracy: true, maximumAge: 60000, timeout: 30000 });
 }
+// "find my phone": loud beeps and vibration until the screen is tapped (max 45 s)
+let ringing = null;
+function ringPhone() {
+  if (ringing) return;
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume && ctx.resume();
+  const end = Date.now() + 45000;
+  const stop = () => { clearInterval(ringing); ringing = null; ctx.close(); document.removeEventListener("pointerdown", stop, true);
+                       if (navigator.vibrate) navigator.vibrate(0); };
+  const beep = () => {
+    if (Date.now() > end) return stop();
+    [0, 0.25, 0.5].forEach((t, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "square"; o.frequency.value = i === 1 ? 1568 : 1046;
+      g.gain.setValueAtTime(0.6, ctx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.2);
+      o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.22);
+    });
+    if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+  };
+  beep(); ringing = setInterval(beep, 1200);
+  document.addEventListener("pointerdown", stop, true);
+  toast("Kav is ringing your phone — tap to stop", 8000);
+}
 function locateNow() {
   if (!("geolocation" in navigator)) return;
   navigator.geolocation.getCurrentPosition((p) => sendLocation(p, true), () => {},
@@ -130,6 +153,7 @@ function locateNow() {
 function onEvent(ev) {
   switch (ev.type) {
     case "locate": locateNow(); break;
+    case "ring": ringPhone(); break;
     case "hello": $("name").textContent = ev.name || "Jarvis"; document.title = ev.name || "Jarvis"; setState(ev.state); break;
     case "state": setState(ev.value); break;
     case "transcript": $("you").textContent = ev.text ? `“${ev.text}”` : ""; break;

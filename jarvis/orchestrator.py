@@ -598,7 +598,59 @@ class Orchestrator:
             self.bus.notify.emit("Phone calls", f"Couldn't start the phone call server: {e}")
 
     # ------------------------------------------------------------ scheduled calls and meetings
+    def _stop_ringing(self):
+        ev = getattr(self, "_ring_stop", None)
+        if ev is not None and not ev.is_set():
+            ev.set()
+            self.player.stop()
+            log.info("ringing stopped")
+
+    async def _ring(self, job: dict):
+        """A timer, alarm or reminder is due: ring on the PC, say what it's for, notify the phone.
+        Alt+Space, "Hey <name>" or any request stops it."""
+        import threading
+        import numpy as np
+        from .audio.player import RATE
+        kind, label = job["kind"], (job.get("label") or "").strip()
+        tr = self.lang.stt_language == "tr"
+        words = {"timer": ("Zamanlayıcı bitti", "Your timer is done"), "alarm": ("Alarm", "Alarm"),
+                 "reminder": ("Hatırlatma", "Reminder")}[kind][0 if tr else 1]
+        text = f"{words}: {label}" if label else words + "."
+        self.bus.notify.emit(words, label or job["when"])
+        log.info("ringing: %s %s", kind, label)
+        if getattr(self, "silent", False):
+            return
+        self._stop_ringing()
+        self._ring_stop = stop = threading.Event()
+        t = np.arange(int(RATE * 0.16)) / RATE
+        env = np.minimum(1, np.minimum(t / 0.01, (t[-1] - t) / 0.04))
+        beep = lambda f: 0.32 * np.sin(2 * np.pi * f * t) * env        # noqa: E731
+        gap = np.zeros(int(RATE * 0.09))
+        bar = np.concatenate([beep(1046), gap, beep(1318), gap, beep(1046), gap, beep(1568)])
+        tone = (bar * 32767).astype(np.int16) if kind != "reminder" else (
+            np.concatenate([beep(880), gap, beep(1175)]) * 32767).astype(np.int16)
+        rounds = {"timer": 12, "alarm": 60, "reminder": 1}[kind]
+        spoke = False
+        for i in range(rounds):
+            if stop.is_set():
+                break
+            self.player.enqueue(tone)
+            await asyncio.sleep(len(tone) / RATE + 0.3)
+            if not spoke and self.state == State.IDLE and not stop.is_set():
+                spoke = True
+                await self._say_and_wait(text)
+            if kind != "reminder":
+                for _ in range(12):                        # ~1.2 s pause, but stop at once when asked
+                    if stop.is_set():
+                        break
+                    await asyncio.sleep(0.1)
+        stop.set()
+
     async def _run_scheduled(self, job: dict):
+        from .scheduler import RINGS
+        if job["kind"] in RINGS:
+            await self._ring(job)
+            return
         from .tools import whatsapp as wa
         who = ", ".join(job["contacts"])
         self.bus.notify.emit("Scheduled", f"Starting the {job['kind']} with {who} in 15 seconds…")
@@ -710,6 +762,10 @@ class Orchestrator:
     def _on_trigger(self, source: str, prompt: str | None, with_screen: bool):
         if self.state == State.LOADING:
             return
+        if getattr(self, "_ring_stop", None) is not None and not self._ring_stop.is_set():
+            self._stop_ringing()                          # Alt+Space / "Hey Kav" while it rings: just stop it
+            if prompt is None and source not in ("wake", "voice"):
+                return
         hotkey_stop = source not in ("wake", "voice", "call") and prompt is None
         if self.state == State.LISTENING and prompt is None:
             if hotkey_stop:
@@ -765,6 +821,7 @@ class Orchestrator:
         log.info("stopped by hotkey")
 
     def _interrupt(self):
+        self._stop_ringing()
         if self._task and not self._task.done():
             self._task.cancel()
         self.speaker.interrupt()

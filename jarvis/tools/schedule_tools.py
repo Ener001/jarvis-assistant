@@ -88,20 +88,31 @@ async def schedule_whatsapp(ctx, kind: str, when: str, contacts: list, script: s
     return out
 
 
-@registry.tool("list_scheduled", "List scheduled WhatsApp calls and meetings.", {})
+def _describe(j: dict) -> str:
+    if j["kind"] in ("timer", "alarm", "reminder"):
+        left = (datetime.fromisoformat(j["when"]) - datetime.now()).total_seconds()
+        soon = f" (in {int(left // 60)} min {int(left % 60)} s)" if 0 < left < 6 * 3600 else ""
+        rep = f", repeats {j['repeat']}" if j.get("repeat") not in (None, "", "none") else ""
+        return f"- id {j['id']}: {j['kind']} {j['when']}{soon}{rep}{' – ' + j['label'] if j.get('label') else ''}"
+    return (f"- id {j['id']}: {j['kind']} {j['when']} with {', '.join(j['contacts'])}"
+            f"{' – ' + j['title'] if j.get('title') else ''}"
+            f"{' – says: ' + j['script'][:80] if j.get('script') else ''}")
+
+
+@registry.tool("list_scheduled", "List what's scheduled: timers, alarms, reminders, WhatsApp calls and meetings "
+                                 "(with time left for timers).", {})
 def list_scheduled(ctx):
     jobs = _scheduler(ctx).upcoming()
     if not jobs:
         return "Nothing scheduled."
-    return "\n".join(f"- id {j['id']}: {j['kind']} {j['when']} with {', '.join(j['contacts'])}"
-                     f"{' – ' + j['title'] if j.get('title') else ''}"
-                     f"{' – says: ' + j['script'][:80] if j.get('script') else ''}" for j in jobs)
+    return "\n".join(_describe(j) for j in jobs)
 
 
-@registry.tool("cancel_scheduled", "Cancel a scheduled call or meeting by its id (see list_scheduled).",
+@registry.tool("cancel_scheduled", "Cancel a timer, alarm, reminder, scheduled call or meeting by its id (see "
+                                   "list_scheduled). For 'cancel all timers' call it once per id.",
                {"id": {"type": "string"}}, ["id"])
 def cancel_scheduled(ctx, id: str):
     job = _scheduler(ctx).cancel(id)
     if job is None:
         raise ToolError(f"No scheduled job with id {id}.")
-    return f"Cancelled the {job['kind']} on {job['when']} with {', '.join(job['contacts'])}."
+    return "Cancelled: " + _describe(job)[2:]
