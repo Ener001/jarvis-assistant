@@ -230,6 +230,12 @@ class Orchestrator:
             self.mode = mode                         # before startup: applied once the agent exists
         self._call(lambda: asyncio.ensure_future(self._set_mode(mode)))
 
+    def set_brain(self, brain: str):
+        """fast (Haiku) / balanced (Sonnet) / smart (Opus), from the menu. Thread-safe."""
+        self._brain = brain
+        if hasattr(self, "agent") and hasattr(self.agent, "set_model"):
+            self._call(lambda: self.agent.set_model(brain))
+
     def set_language_mode(self, mode: str):
         """tr / en = always that language (no "Türkçe mi, İngilizce mi?"), auto = detect what you speak."""
         if mode not in (*self.langs, "auto", "ask"):
@@ -369,6 +375,8 @@ class Orchestrator:
                 f"The user may speak {names}. Each message is tagged with the language it was spoken in: "
                 "always reply in that language, even if tool output or the screen is in another language."))
         self.agent = make_agent(cfg, agent_lang, self.registry)
+        if getattr(self, "_brain", None) and hasattr(self.agent, "set_model"):
+            self.agent.set_model(self._brain)        # picked in the menu before startup finished
         self.ctx = ToolContext(cfg=cfg, bus=self.bus, audit=self.audit, confirm=self._confirm)
         self.stt = make_stt(cfg, self.lang, self.extra_langs)
         self.ctx.extra["stt"] = self.stt      # tools that transcribe audio (e.g. WhatsApp replies)

@@ -330,6 +330,21 @@ def main():
     female_action.toggled.connect(lambda on: (orch.set_female_voice(on), settings.setValue("female_voice", on)))
     orch.set_female_voice(female_on)
 
+    brains = QActionGroup(menu)
+    brains.setExclusive(True)
+    brain_actions = {}
+    for b_key, b_text in (("fast", "Fast (Haiku)"), ("balanced", "Balanced (Sonnet)"), ("smart", "Smart (Opus)")):
+        a = QAction(b_text, menu, checkable=True)
+        a.setActionGroup(brains)
+        a.triggered.connect(lambda _=False, k=b_key: (orch.set_brain(k), settings.setValue("brain", k)))
+        brain_actions[b_key] = a
+    from .llm.claude import BRAINS
+    default_brain = next((k for k, m in BRAINS.items() if m == cfg.llm.model), "fast")
+    saved_brain = settings.value("brain", default_brain, type=str)
+    saved_brain = saved_brain if saved_brain in brain_actions else "fast"
+    brain_actions[saved_brain].setChecked(True)
+    orch.set_brain(saved_brain)
+
     langs = QActionGroup(menu)
     langs.setExclusive(True)
     lang_actions = {}
@@ -407,6 +422,9 @@ def main():
     nice.item(mode_actions["private"], "", "", "No butler manners, no lectures, plays along with roleplay; "
                                                     "PC actions run without asking (the block list still applies)")
     nice.item(female_action, "", "", "Use a female voice in every mode")
+    brain_menu = nice.submenu("Brain", "", "Fast is ~40x cheaper than Smart and enough for everyday commands")
+    for a in brain_actions.values():
+        brain_menu.addAction(a)
     nice.section("Modes")
     nice.item(sec_action, "security", "", "Lock the PC when you leave; photo alert if someone else uses it")
     nice.item(busy_action, "busy", "", f"{cfg.assistant_name} answers your WhatsApp calls and takes a message")

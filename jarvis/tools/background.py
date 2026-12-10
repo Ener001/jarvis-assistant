@@ -38,16 +38,20 @@ async def _run(ctx, tid: str, task: str):
     system = SYSTEM.format(owner=owner, assistant=cfg.assistant_name, now=time.strftime("%A %d %B %Y, %H:%M"),
                            language=language)
     messages: list[dict] = [{"role": "user", "content": task}]
-    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": int(bg.get("max_searches", 15))},
-             {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": int(bg.get("max_fetches", 15))}]
+    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": int(bg.get("max_searches", 5))},
+             {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": int(bg.get("max_fetches", 4)),
+              "max_content_tokens": int(bg.get("max_page_tokens", 6000))}]   # a whole page can be 50k+ tokens
+    model = bg.get("model") or "claude-sonnet-5-5"
     try:
         for _ in range(int(bg.get("max_rounds", 8))):
             async with client.messages.stream(
-                    model=bg.get("model") or cfg.llm.model, max_tokens=int(bg.get("max_tokens", 16000)),
+                    model=model, max_tokens=int(bg.get("max_tokens", 16000)),
                     system=system, messages=messages, tools=tools, thinking={"type": "adaptive"},
                     output_config={"effort": bg.get("effort", "medium")}) as stream:
                 msg = await stream.get_final_message()
             u = msg.usage
+            from ..llm.claude import estimate_cost
+            t["cost"] = t.get("cost", 0.0) + estimate_cost(model, u)
             t["tokens"] = t.get("tokens", 0) + (u.input_tokens or 0) + (u.output_tokens or 0)
             t["steps"] = t.get("steps", 0) + sum(1 for blk in msg.content if blk.type == "server_tool_use")
             if msg.stop_reason == "pause_turn":            # long server-side tool use: let it continue
@@ -60,7 +64,7 @@ async def _run(ctx, tid: str, task: str):
         else:
             body, spoken = text, text.split("\n", 1)[0][:200]
         t.update(status="done", result=body.strip(), summary=spoken.strip(), finished=time.strftime("%H:%M"))
-        log.info("background task %s done", tid)
+        log.info("background task %s done: %s tokens, ~$%.3f", tid, t.get("tokens", 0), t.get("cost", 0.0))
     except asyncio.CancelledError:
         t.update(status="cancelled", finished=time.strftime("%H:%M"))
         raise

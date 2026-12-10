@@ -16,6 +16,22 @@ log = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 15
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
+# The "brain" picked in the menu. Haiku is ~40x cheaper than Opus and plenty for everyday commands.
+BRAINS = {"fast": "claude-haiku-5-5", "balanced": "claude-sonnet-5-5", "smart": "claude-opus-5-5"}
+# $ per million tokens: input, output, cache read, cache write (5 min). For the spend log only (an estimate).
+PRICES = {"haiku": (0.10, 0.50, 0.01, 0.125), "sonnet": (2.0, 10.0, 0.10, 2.5), "opus": (4.0, 20.0, 0.20, 5.0)}
+
+
+def _price(model: str):
+    return next((p for k, p in PRICES.items() if k in model), PRICES["opus"])
+
+
+def estimate_cost(model: str, usage) -> float:
+    pin, pout, pread, pwrite = _price(model)
+    return ((usage.input_tokens or 0) * pin + (usage.output_tokens or 0) * pout +
+            (getattr(usage, "cache_read_input_tokens", 0) or 0) * pread +
+            (getattr(usage, "cache_creation_input_tokens", 0) or 0) * pwrite) / 1e6
+
 
 class ClaudeAgent:
     def __init__(self, cfg, lang, registry):
@@ -29,6 +45,8 @@ class ClaudeAgent:
         }]
         self.tools = registry.specs()
         self.mode = "jarvis"
+        self.model = cfg.llm.model
+        self.spent = 0.0                     # estimated $ since start (logged after every request)
         self.messages: list[dict] = []
         self.last_activity = 0.0
 
@@ -44,6 +62,14 @@ class ClaudeAgent:
                                                       persona=persona_text(self.cfg, mode)) + lessons_prompt()
         self.messages = []
 
+    def set_model(self, model: str):
+        """Switch the brain (a model id or fast / balanced / smart). Thinking blocks belong to the model that
+        wrote them, so this starts a fresh conversation."""
+        model = BRAINS.get(model, model)
+        if model != self.model:
+            self.model, self.messages = model, []
+            log.info("brain: %s", model)
+
     def _maybe_expire(self):
         # History is append-only (thinking blocks must be replayed unchanged), so instead of
         # trimming old turns we start a fresh conversation after a period of inactivity.
@@ -52,15 +78,22 @@ class ClaudeAgent:
             self.reset()
 
     def _request_kwargs(self) -> dict:
+        effort = self.cfg.llm.effort
         kw = dict(
-            model=self.cfg.llm.model,
+            model=self.model,
             max_tokens=int(self.cfg.llm.max_tokens),
-            system=self.system,
+            system=self.system,              # cached up to here (tools + system prompt)
             tools=self.tools,
             messages=self.messages,
-            output_config={"effort": self.cfg.llm.effort},
+            output_config={"effort": effort},
+            cache_control={"type": "ephemeral"},   # automatic: the growing conversation is cached too
         )
-        if self.cfg.llm.server_fallbacks:
+        if effort in ("low", "medium", "high"):    # quick voice replies: no thinking where the model allows it
+            if "haiku" in self.model:
+                kw["thinking"] = {"type": "disabled"}
+            elif "sonnet" in self.model:
+                kw["thinking"] = {"type": "between_tools"}
+        if self.cfg.llm.server_fallbacks and "haiku" not in self.model:   # Haiku has no server fallback
             kw["betas"] = [FALLBACK_BETA]
             kw["fallbacks"] = "default"   # server picks a fallback model if a classifier declines
         return kw
@@ -147,12 +180,24 @@ class ClaudeAgent:
                 async for event in stream:
                     if event.type == "text":
                         cb.on_text(event.text)
-                return await stream.get_final_message()
+                msg = await stream.get_final_message()
+            self._log_usage(msg)
+            return msg
         except TypeError as e:
             # No credentials at all surfaces as a TypeError from the client
             if "auth" in str(e).lower() or "api_key" in str(e).lower():
                 raise AuthError(str(e)) from e
             raise
+
+    def _log_usage(self, msg):
+        u = getattr(msg, "usage", None)
+        if u is None:
+            return
+        cost = estimate_cost(self.model, u)
+        self.spent += cost
+        log.info("tokens: in %s, cached %s (+%s written), out %s · ~$%.4f (session ~$%.3f) [%s]",
+                 u.input_tokens, getattr(u, "cache_read_input_tokens", 0), getattr(u, "cache_creation_input_tokens", 0),
+                 u.output_tokens, cost, self.spent, self.model)
 
     def _repair_after_interrupt(self):
         """Keep the transcript valid (every tool_use answered, roles alternating) without editing history."""

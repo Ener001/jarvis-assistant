@@ -188,3 +188,148 @@ async def whatsapp_send_message(ctx, contact: str, text: str):
         ctx.bus.status.emit("")
     ctx.audit.write(tool="whatsapp_send_message", args={"contact": shown}, decision="approved")
     return f"Sent to {shown}."
+
+
+# ---------------------------------------------------------------- e-mail from the assistant's OWN Gmail account
+# Settings: email.address / smtp_host / smtp_port / app_password (+ from_name) in config.yaml. The app password is
+# never logged, shown or returned. Every e-mail needs the user's approval, even with safety.never_ask.
+_EMAIL_ADDR = re.compile(r"^[^@\s<>,;\"']+@[^@\s<>,;\"']+\.[^@\s<>,;\"'.]+$")
+_EMAIL_MAX_BYTES = 20 * 1024 * 1024     # Gmail refuses mails over 25 MB (attachments grow ~1/3 when encoded)
+
+
+def _email_list(value, what: str) -> list[str]:
+    items = value if isinstance(value, list) else [value]
+    out: list[str] = []
+    for item in items:
+        for a in re.split(r"[,;]", str(item or "")):
+            a = a.strip()
+            if not a:
+                continue
+            if not _EMAIL_ADDR.match(a):
+                raise ToolError(f"{a!r} ({what}) isn't an e-mail address. Ask the user for the exact address.")
+            if a.lower() not in (x.lower() for x in out):
+                out.append(a)
+    return out
+
+
+def _email_attachments(paths) -> list:
+    import os
+    from pathlib import Path
+
+    from ..config import ROOT_DIR, USER_PATH
+    secret = {(ROOT_DIR / ".env").resolve(), USER_PATH.resolve()}     # keys and the app password live there
+    files = []
+    for raw in paths or []:
+        p = Path(os.path.expandvars(os.path.expanduser(str(raw).strip().strip('"')))).resolve()
+        if p in secret:
+            raise ToolError("That file holds Jarvis's keys and passwords; it is never e-mailed.")
+        if not p.is_file():
+            raise ToolError(f"Attachment not found: {raw}")
+        files.append(p)
+    if sum(p.stat().st_size for p in files) > _EMAIL_MAX_BYTES:
+        raise ToolError("The attachments are too big for Gmail (20 MB at most).")
+    return files
+
+
+def _email_send(ecfg, sender: str, address: str, to: list, cc: list, subject: str, body: str, files: list,
+                host: str, port: int) -> dict:
+    """Blocking: build the mail and send it over SMTP + STARTTLS; returns the refused recipients."""
+    import mimetypes
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+    from email.utils import formataddr, formatdate, make_msgid
+    msg = EmailMessage()
+    msg["From"] = formataddr((sender, address))
+    msg["To"] = ", ".join(to)
+    if cc:
+        msg["Cc"] = ", ".join(cc)
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=address.split("@")[-1])
+    msg.set_content(body)
+    for p in files:
+        ctype, enc = mimetypes.guess_type(p.name)
+        if not ctype or enc:
+            ctype = "application/octet-stream"
+        main, sub = ctype.split("/", 1)
+        try:
+            data = p.read_bytes()
+        except OSError as e:
+            raise ToolError(f"Couldn't read the attachment {p}: {e}")
+        msg.add_attachment(data, maintype=main, subtype=sub, filename=p.name)
+    password = "".join(str(ecfg.get("app_password") or "").split())   # Gmail shows it as "abcd efgh ijkl mnop"
+    with smtplib.SMTP(host, port, timeout=30) as smtp:
+        smtp.ehlo()
+        smtp.starttls(context=ssl.create_default_context())
+        smtp.ehlo()
+        smtp.login(address, password)
+        return smtp.send_message(msg, from_addr=address, to_addrs=to + cc)
+
+
+@registry.tool(
+    "send_email",
+    "Send an e-mail from the assistant's OWN Gmail account (email.address in config.yaml), not from the user's "
+    "mailbox. The user is always asked to approve the exact recipients, subject, text and attachments first. "
+    "Use real e-mail addresses; ask the user if you don't know one.",
+    {"to": {"type": "array", "items": {"type": "string"}, "description": "Recipient e-mail addresses"},
+     "subject": {"type": "string", "description": "Subject line"},
+     "body": {"type": "string", "description": "The e-mail text (plain text)"},
+     "cc": {"type": "array", "items": {"type": "string"}, "description": "Optional CC e-mail addresses"},
+     "attachments": {"type": "array", "items": {"type": "string"},
+                     "description": "Optional full paths of files on this PC to attach"}},
+    ["to", "subject", "body"],
+)
+async def send_email(ctx, to: list, subject: str, body: str, cc: list | None = None,
+                     attachments: list | None = None):
+    import smtplib
+    ecfg = ctx.cfg.get("email") or {}
+    address = str(ecfg.get("address") or "").strip()
+    if not address or not ecfg.get("app_password"):
+        raise ToolError("E-mail isn't set up: add email.address and email.app_password to config.yaml.")
+    to_list = _email_list(to, "to")
+    if not to_list:
+        raise ToolError("Who should the e-mail go to? I need an e-mail address.")
+    cc_list = [a for a in _email_list(cc or [], "cc") if a.lower() not in (t.lower() for t in to_list)]
+    subject = " ".join((subject or "").split())          # one line: no extra headers can sneak in
+    body = (body or "").strip()
+    if not body:
+        raise ToolError("What should the e-mail say?")
+    files = _email_attachments(attachments)
+    sender = str(ecfg.get("from_name") or "Kav").strip()
+    lines = [f"Send an e-mail from {sender} <{address}>", f"To: {', '.join(to_list)}"]
+    if cc_list:
+        lines.append(f"Cc: {', '.join(cc_list)}")
+    lines.append(f"Subject: {subject or '(no subject)'}")
+    if files:
+        lines.append("Attachments: " + ", ".join(f"{p} ({p.stat().st_size // 1024 + 1} KB)" for p in files))
+    # always ask, even with safety.never_ask: a sent e-mail can't be taken back
+    if not await ctx.confirm("\n".join(lines) + f"\n\n“{body}”"):
+        return "The user didn't send it."
+    host = str(ecfg.get("smtp_host") or "smtp.gmail.com").strip()
+    port = int(ecfg.get("smtp_port") or 587)
+    ctx.bus.status.emit("Sending the e-mail…")
+    try:
+        refused = await asyncio.to_thread(_email_send, ecfg, sender, address, to_list, cc_list, subject, body,
+                                          files, host, port)
+    except smtplib.SMTPAuthenticationError as e:
+        raise ToolError(f"The e-mail wasn't sent: Gmail refused the login for {address} ({e.smtp_code}). "
+                        "Check email.app_password in config.yaml (a Gmail app password, 2-step verification on).")
+    except smtplib.SMTPException as e:
+        raise ToolError(f"The e-mail wasn't sent. SMTP error: {e}")
+    except OSError as e:
+        raise ToolError(f"The e-mail wasn't sent: couldn't reach {host}:{port} ({e}).")
+    finally:
+        ctx.bus.status.emit("")
+    ctx.audit.write(tool="send_email", args={"to": to_list, "cc": cc_list, "subject": subject,
+                                            "attachments": [str(p) for p in files]}, decision="approved")
+    log.info("e-mail sent to %d recipient(s)", len(to_list) + len(cc_list))
+    done = f"E-mail sent from {address} to {', '.join(to_list)}"
+    if cc_list:
+        done += f" (cc {', '.join(cc_list)})"
+    if files:
+        done += f" with {len(files)} attachment(s)"
+    done += "."
+    if refused:
+        done += f" But the server refused: {', '.join(refused)}."
+    return done

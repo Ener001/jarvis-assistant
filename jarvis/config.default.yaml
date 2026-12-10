@@ -23,7 +23,7 @@ persona:
 
 llm:
   provider: anthropic
-  model: claude-opus-5-5          # e.g. claude-sonnet-5-5 for lower latency/cost
+  model: claude-haiku-5-5         # brain (also in the menu): claude-haiku-5-5 fast, ~40x cheaper | claude-sonnet-5-5 | claude-opus-5-5 smartest
   effort: low                     # low | medium | high | xhigh | max  (low = snappy voice replies)
   max_tokens: 16000
   server_fallbacks: true          # retry on a fallback model if the request is declined by a safety classifier
@@ -42,11 +42,12 @@ security:                         # tray -> Security mode (needs your face profi
   alert_every_s: 60
 
 background:                       # long research tasks that run while you keep talking
-  model: claude-opus-5-5
+  model: claude-sonnet-5-5        # half of Opus; web pages are most of the cost
   effort: medium
   max_running: 3
-  max_searches: 15
-  max_fetches: 15
+  max_searches: 5
+  max_fetches: 4
+  max_page_tokens: 6000           # text kept from each fetched page (a whole page can be 50k+ tokens)
 
 stt:
   engine: faster_whisper
@@ -150,6 +151,15 @@ whatsapp:
     answer_after_s: 3             # busy mode: let a call ring this long before Jarvis answers it
     call_poll_s: 1.5
   contacts: {}                    # optional nicknames -> WhatsApp chat name or phone, e.g. {annem: "Anne", babam: "+905551112233"}
+
+email:
+  # "Send an e-mail to ..." — sent from the assistant's OWN Gmail account (not yours), over SMTP with STARTTLS.
+  # app_password: a Gmail app password of that account (needs 2-step verification). Every e-mail needs approval.
+  address: ""
+  from_name: Kav                  # the From header: "Kav <address>"
+  smtp_host: smtp.gmail.com
+  smtp_port: 587
+  app_password: ""
 
 remote:
   # Call Jarvis from your phone's browser (tray menu -> "Connect phone…").
