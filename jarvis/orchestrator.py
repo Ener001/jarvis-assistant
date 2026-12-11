@@ -161,9 +161,26 @@ class Orchestrator:
 
     # ------------------------------------------------------------ the hand menu (gestures in front of the webcam)
     def gesture_items(self) -> list[dict]:
+        return self.gesture_config()[0]
+
+    def gesture_config(self):
+        """(tree, hands.Settings) from config.yaml, read again each time the menu opens: edits apply without
+        a restart."""
         from . import hands
-        return list((self.cfg.get("gestures") or {}).get("items") or []) or \
+        from .config import load_config
+        try:
+            g = dict(load_config().get("gestures") or {})
+        except Exception as e:                       # a typo in config.yaml: keep what was loaded at start
+            log.warning("hand menu: couldn't read config.yaml (%s); using the loaded settings", e)
+            g = dict(self.cfg.get("gestures") or {})
+        tree = [i for i in (g.get("items") or []) if isinstance(i, dict)] or \
             hands.default_items("tr" if self.lang.stt_language == "tr" else "en")
+        return tree, hands.Settings.from_cfg(g)
+
+    def _gesture_reload(self, ctl):
+        if ctl.state.event == "open":
+            ctl.tree, ctl.settings = self.gesture_config()
+            ctl._sync(ctl.state)
 
     def set_gestures(self, on: bool):
         """Hand menu on / off (thread-safe). On: the webcam watches for an open palm."""
@@ -186,32 +203,37 @@ class Orchestrator:
             cam = self.running_camera()
             if cam is None:
                 ccfg = self.cfg.get("camera") or {}
-                own = cam = vision.Camera(int(ccfg.get("index", 0)), ccfg.get("owner_threshold"), analyse_every=2.0)
+                own = cam = vision.Camera(int(ccfg.get("index", 0)), ccfg.get("owner_threshold"), analyse_every=0.5)
                 cam.start()
                 if cam.wait_frame(30)[0] is None:
                     self.bus.notify.emit("Hand menu", cam.error or "The camera didn't deliver a picture.")
                     return
                 self._gesture_cam = own
-            tracker = hands.HandTracker()
-            items = self.gesture_items()
-            ctl = hands.GestureController(len(items), hit=getattr(self, "gesture_hit", None))
+            tracker = hands.HandTracker(max_hands=4)
+            mine = hands.OwnerHands()
+            tree, settings = self.gesture_config()
+            aspect = float(getattr(self, "gesture_aspect", 16 / 9))
+            ctl = hands.GestureController(tree, settings=settings, hit=lambda x, y, n: hands.ring_hit(
+                x, y, n, aspect, hands.PC_RING, hands.PC_ITEM))
             self.bus.gestures_changed.emit(True)
             log.info("hand menu on (open your palm to the camera)")
             while not self._gesture_stop:
                 t0 = time.monotonic()
                 cam = self.running_camera() or cam
-                frame, _ = cam.latest()
+                frame, faces = cam.latest()
                 if frame is None:
                     time.sleep(0.1)
                     continue
                 small = cv2.resize(frame, (640, int(640 * frame.shape[0] / frame.shape[1])))
-                lm = tracker.find(small)
-                pose = hands.read_pose(lm, small.shape[1], small.shape[0]) if lm is not None else None
-                ctl.hit = getattr(self, "gesture_hit", None)
-                st = ctl.step(pose)
+                found = tracker.find_all(small)
+                if ctl.settings.only_me:                 # not the hands of people next to you
+                    found = mine.pick(found, faces, small.shape[1] / frame.shape[1], (small.shape[1], small.shape[0]))
+                poses = [hands.read_pose(lm, small.shape[1], small.shape[0]) for lm in found[:2]]
+                st = ctl.step(poses)
+                self._gesture_reload(ctl)
                 self.bus.gesture_state.emit(hands.MenuState(**vars(st)))
                 if st.picked is not None:
-                    self.run_gesture_action(items[st.picked])
+                    self.run_gesture_action(st.picked)
                 time.sleep(max(0.0, 0.066 - (time.monotonic() - t0)))   # ~15 checks a second
         except Exception as e:
             log.exception("hand menu failed")
@@ -233,6 +255,8 @@ class Orchestrator:
             self.trigger("hotkey")
         elif t == "stop":
             self._call(self._stop_now)
+        elif t == "new_conversation":
+            self._call(self.new_conversation)
         elif t == "prompt":
             self.trigger("remote", prompt=str(a.get("prompt", "")), with_screen=bool(a.get("with_screen", False)))
         elif t == "keys":
@@ -289,13 +313,12 @@ class Orchestrator:
     def _phone_gesture_loop(self, client, cam):
         import cv2
         from . import hands
-        items = self.gesture_items()
-        client.send_event(type="gesture_items", items=[{"icon": i.get("icon", ""), "label": i.get("label", "")}
-                                                       for i in items])
         try:
-            tracker = hands.HandTracker()
-            ctl = hands.GestureController(len(items),
-                                          hit=lambda x, y: hands.ring_hit(x, y, len(items), self._phone_aspect))
+            tracker = hands.HandTracker(max_hands=4)
+            mine = hands.OwnerHands()
+            tree, settings = self.gesture_config()
+            ctl = hands.GestureController(tree, settings=settings,
+                                          hit=lambda x, y, n: hands.ring_hit(x, y, n, self._phone_aspect))
             seen, shown = 0.0, False
             log.info("hand menu on the phone")
             while not self._phone_gesture_stop and getattr(self, "phone_cam", None) is cam:
@@ -303,22 +326,26 @@ class Orchestrator:
                     time.sleep(0.03)
                     continue
                 seen = cam.last_frame_at
-                frame, _ = cam.latest()
-                if frame is None:
+                full, faces = cam.latest()
+                if full is None:
                     continue
-                if frame.shape[1] > 640:
-                    frame = cv2.resize(frame, (640, int(640 * frame.shape[0] / frame.shape[1])))
-                lm = tracker.find(frame)
-                pose = hands.read_pose(lm, frame.shape[1], frame.shape[0]) if lm is not None else None
-                st = ctl.step(pose)
+                frame = full if full.shape[1] <= 640 else \
+                    cv2.resize(full, (640, int(640 * full.shape[0] / full.shape[1])))
+                found = tracker.find_all(frame)
+                if ctl.settings.only_me:                 # not the hands of people next to you
+                    found = mine.pick(found, faces, frame.shape[1] / full.shape[1], (frame.shape[1], frame.shape[0]))
+                poses = [hands.read_pose(lm, frame.shape[1], frame.shape[0]) for lm in found[:2]]
+                st = ctl.step(poses)
+                self._gesture_reload(ctl)
                 visible = st.open or st.arming > 0
                 if visible or shown or st.picked is not None:
                     client.send_event(type="gesture", open=st.open, arming=round(st.arming, 2), hand=st.hand,
-                                      pointer=st.pointer, hover=st.hover, dwell=round(st.dwell, 2),
-                                      picked=None if st.picked is None else items[st.picked].get("label", ""))
+                                      other=st.other, pointer=st.pointer, hover=st.hover, dwell=round(st.dwell, 2),
+                                      items=st.items, crumbs=st.crumbs, event=st.event,
+                                      picked=None if st.picked is None else st.picked.get("label", ""))
                 shown = visible
                 if st.picked is not None:
-                    self.run_gesture_action(items[st.picked])
+                    self.run_gesture_action(st.picked)
         except Exception as e:
             log.exception("phone hand menu failed")
             client.send_event(type="notify", title="Hand menu", text=f"Stopped: {e}")

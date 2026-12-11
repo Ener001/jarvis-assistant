@@ -8,7 +8,7 @@ from logging.handlers import RotatingFileHandler
 
 from dotenv import load_dotenv
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
+from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .config import LOG_DIR, ROOT_DIR, USER_PATH, load_config
@@ -238,10 +238,11 @@ def main():
     # hand menu: open your palm to the webcam, point with the index finger, pinch to pick, fist to close
     from .ui.gesture_menu import GestureMenu
     tr = orch.lang.stt_language == "tr"
-    gesture_menu = GestureMenu(orch.gesture_items(),
-                               "Göster ve tut ya da parmaklarını birleştir · yumruk = kapat" if tr else
-                               "Point and hold, or pinch · fist = close")
-    orch.gesture_hit = gesture_menu.hit
+    gesture_menu = GestureMenu("Göster ve tut ya da parmaklarını birleştir\nyumruk = geri · iki yumruk = kapat" if tr else
+                               "Point and hold, or pinch\nfist = back · two fists = close",
+                               "Geri" if tr else "Back")
+    _geo = QGuiApplication.primaryScreen().geometry()
+    orch.gesture_aspect = _geo.width() / max(1, _geo.height())
     bus.gesture_state.connect(gesture_menu.show_state)
     gesture_action = QAction("Hand menu (camera)", menu, checkable=True, checked=False)
     gesture_action.toggled.connect(orch.set_gestures)

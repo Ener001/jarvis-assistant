@@ -161,7 +161,11 @@ function onEvent(ev) {
     case "locate": locateNow(); break;
     case "menu": renderMenu(ev); break;
     case "gesture_items": gItems = ev.items || []; break;
-    case "gesture": gState = (ev.open || ev.arming > 0) ? ev : null; drawRing(); if (ev.picked) toast(`✋ ${ev.picked}`); break;
+    case "gesture":
+      gState = (ev.open || ev.arming > 0) ? ev : null;
+      if (["open", "enter", "back"].includes(ev.event)) growRing(); else drawRing();
+      if (ev.picked) toast(`✋ ${ev.picked}`);
+      break;
     case "video": if (!ev.on && camVideo) setCamera(false, camHands); break;
     case "ring": ringPhone(); break;
     case "hello": $("name").textContent = ev.name || "Jarvis"; document.title = ev.name || "Jarvis"; setState(ev.state); break;
@@ -441,13 +445,15 @@ function sendFrame() {
   const url = grab.toDataURL("image/jpeg", 0.6);
   send({ type: "frame", jpg: url.slice(url.indexOf(",") + 1) });
 }
+const RING = 0.34, ITEM = 0.085, CENTER = 0.13;   // same as jarvis/hands.py (PHONE_RING, PHONE_ITEM, CENTER)
 function ringCenters(n, W, H) {                  // same layout as jarvis/hands.py ring_centers
-  const r = 0.34 * Math.min(W, H);
+  const r = RING * Math.min(W, H);
   return Array.from({ length: n }, (_, i) => {
     const a = -Math.PI / 2 + 2 * Math.PI * i / n;
     return [W / 2 + r * Math.cos(a), H / 2 + r * Math.sin(a)];
   });
 }
+let ringFade = 1, ringAnim = 0;
 function drawRing() {
   const c = $("ring"), dpr = window.devicePixelRatio || 1, W = innerWidth, H = innerHeight;
   if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
@@ -464,26 +470,49 @@ function drawRing() {
     }
     return;
   }
-  g.fillStyle = "rgba(0,0,0,.4)"; g.fillRect(0, 0, W, H);
-  const R = 0.085 * Math.min(W, H);
+  const f = ringFade, S = Math.min(W, H), items = st.items || [], crumbs = st.crumbs || [];
+  g.fillStyle = `rgba(0,0,0,${0.45 * f})`; g.fillRect(0, 0, W, H);
   g.textAlign = "center"; g.textBaseline = "middle";
-  ringCenters(gItems.length, W, H).forEach(([x, y], i) => {
-    const hov = st.hover === i, r = R * (hov ? 1.12 : 1);
+  // centre: where you are, "back" inside a branch
+  const cr = CENTER * S, backHover = st.hover === -1;
+  g.beginPath(); g.arc(W / 2, H / 2, cr, 0, 2 * Math.PI);
+  g.fillStyle = backHover ? "rgba(35,213,255,.6)" : "rgba(10,15,27,.85)"; g.fill();
+  if (crumbs.length) {
+    g.lineWidth = 1.5; g.strokeStyle = "#23d5ff"; g.stroke();
+    if (backHover && st.dwell > 0) {
+      g.beginPath(); g.arc(W / 2, H / 2, cr + 5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.dwell);
+      g.lineWidth = 4; g.lineCap = "round"; g.strokeStyle = "#fff"; g.stroke();
+    }
+    g.fillStyle = "#fff"; g.font = "600 14px -apple-system, Roboto, sans-serif"; g.fillText("⬅ Back", W / 2, H / 2 - 8);
+    g.fillStyle = "#94a3b8"; g.font = "11px -apple-system, Roboto, sans-serif";
+    g.fillText(crumbs.join(" › ").slice(0, 26), W / 2, H / 2 + 11);
+  } else {
+    g.fillStyle = "rgba(230,237,247,.75)"; g.font = "11px -apple-system, Roboto, sans-serif";
+    g.fillText("point + hold, or pinch", W / 2, H / 2 - 14); g.fillText("fist = back", W / 2, H / 2);
+    g.fillText("two fists = close", W / 2, H / 2 + 14);
+  }
+  const R = Math.min(ITEM, RING * Math.sin(Math.PI / Math.max(items.length, 2)) * 0.92) * S, grow = 0.6 + 0.4 * f;
+  ringCenters(items.length, W, H).forEach(([x0, y0], i) => {
+    const x = W / 2 + (x0 - W / 2) * grow, y = H / 2 + (y0 - H / 2) * grow;
+    const hov = st.hover === i, r = R * (hov ? 1.12 : 1), it = items[i];
     g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI);
     g.fillStyle = hov ? "rgba(35,213,255,.7)" : "rgba(10,15,27,.9)"; g.fill();
     g.lineWidth = hov ? 2.5 : 1.5; g.strokeStyle = "#23d5ff"; g.stroke();
+    if (it.branch) { g.beginPath(); g.arc(x, y, r + 4, 0, 2 * Math.PI); g.lineWidth = 1.5; g.stroke(); }
     if (hov && st.dwell > 0) {
-      g.beginPath(); g.arc(x, y, r + 5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.dwell);
+      g.beginPath(); g.arc(x, y, r + 8, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.dwell);
       g.lineWidth = 4; g.lineCap = "round"; g.strokeStyle = "#fff"; g.stroke();
     }
-    const it = gItems[i] || {};
     g.fillStyle = "#fff";
-    g.font = `${Math.round(R * 0.6)}px sans-serif`; g.fillText(it.icon || "•", x, y - R * 0.2);
-    g.font = `600 ${Math.max(9, Math.round(R * 0.26))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-    g.fillText(it.label || "", x, y + R * 0.45);
+    g.font = `${Math.round(r * 0.6)}px sans-serif`; g.fillText(it.icon || "•", x, y - r * 0.2);
+    g.font = `600 ${Math.max(9, Math.round(r * 0.26))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+    g.fillText((it.label || "") + (it.branch ? " ›" : ""), x, y + r * 0.45);
   });
-  g.fillStyle = "rgba(230,237,247,.75)"; g.font = "13px -apple-system, Roboto, sans-serif";
-  g.fillText("point and hold, or pinch", W / 2, H / 2 - 9); g.fillText("fist = close", W / 2, H / 2 + 9);
+  if (st.other) {                                // the second hand: pinch = pick, fist = back
+    const x = st.other[0] * W, y = st.other[1] * H;
+    g.setLineDash([4, 4]); g.lineWidth = 2; g.strokeStyle = "rgba(255,255,255,.55)";
+    g.beginPath(); g.arc(x, y, 14, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]);
+  }
   if (st.pointer) {
     const x = st.pointer[0] * W, y = st.pointer[1] * H;
     const gr = g.createRadialGradient(x, y, 0, x, y, 22);
@@ -491,6 +520,11 @@ function drawRing() {
     g.fillStyle = gr; g.beginPath(); g.arc(x, y, 22, 0, 2 * Math.PI); g.fill();
     g.fillStyle = "#fff"; g.beginPath(); g.arc(x, y, 5, 0, 2 * Math.PI); g.fill();
   }
+}
+function growRing() {                            // each new ring grows in
+  ringFade = 0; cancelAnimationFrame(ringAnim);
+  const tick = () => { ringFade = Math.min(1, ringFade + 0.12); drawRing(); if (ringFade < 1) ringAnim = requestAnimationFrame(tick); };
+  ringAnim = requestAnimationFrame(tick);
 }
 $("vid").onclick = () => setCamera(!camVideo, camHands);
 $("hands").onclick = () => {

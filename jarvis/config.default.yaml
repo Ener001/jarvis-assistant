@@ -202,13 +202,42 @@ camera:
   max_long_edge: 768
   owner_threshold: null           # face match threshold (0..1); null = the value saved at enrollment (0.40)
 
-# Hand menu: open your palm to the webcam -> a ring of options on the screen. Point with your index finger,
-# pinch (thumb + index) or keep pointing ~1 s to pick, make a fist to close. Tray -> "Hand menu (camera)".
+# Hand menu: open your palm to the webcam (or the phone app's camera, ✋) -> a ring of options on the screen.
+#   one hand:  point with the index finger; pinch (thumb + index) or keep pointing to pick; fist = back
+#   two hands: one points (pointer_hand), the other picks with a pinch and goes back with a fist;
+#              two fists close the menu. The centre of the ring is "back" too.
+# Tray -> "Hand menu (camera)". Changes here apply the next time the menu opens (no restart).
 gestures:
   enabled: false                  # start it with Kav
-  items: []                       # [] = the built-in set; or your own, each {icon, label, action} where action is
-                                  # {type: listen | stop | prompt (prompt, with_screen) | keys (keys: [..]) |
-                                  #  tool (name, args) | open_url (url) | open_app (target)}
+  hold_to_open: 0.5               # seconds of open palm to open it
+  dwell: 1.2                      # seconds of pointing at an item to pick it (0 = only a pinch picks)
+  close_after_pick: true          # false: stays open after an action (e.g. Vol + several times)
+  pointer_hand: right             # with two hands up, the one that points: right | left
+  area: 0.7                       # share of the camera picture the pointer moves in (smaller = less arm movement)
+  only_me: true                   # only your hands, not the people next to you: a hand counts when its arm points
+                                  # at your body and it's within your reach (works when the other person's face
+                                  # isn't in the picture); hands that were yours are followed frame to frame
+  items: []                       # [] = the built-in tree. Your own: a list of items, each
+                                  #   {icon, label, action}            -> does something
+                                  #   {icon, label, items: [...]}      -> opens a sub-ring (as deep as you like)
+                                  # action: {type: listen | stop | new_conversation
+                                  #          | prompt (prompt: "...", with_screen: true/false)   -> asks Kav
+                                  #          | keys (keys: [ctrl, c])                            -> presses keys
+                                  #          | tool (name: set_timer, args: {seconds: 300})      -> runs a tool
+                                  #          | open_url (url: ...) | open_app (target: spotify)}
+  # example:
+  # items:
+  #   - {icon: "🎙", label: Konuş, action: {type: listen}}
+  #   - icon: "🎵"
+  #     label: Müzik
+  #     items:
+  #       - {icon: "⏯", label: Oynat, action: {type: keys, keys: [playpause]}}
+  #       - {icon: "⏭", label: Sonraki, action: {type: keys, keys: [nexttrack]}}
+  #       - icon: "📻"
+  #         label: Listeler
+  #         items:
+  #           - {icon: "🎧", label: Lo-fi, action: {type: prompt, prompt: "Lo-fi müzik çal"}}
+  #   - {icon: "🌐", label: YouTube, action: {type: open_url, url: "https://youtube.com"}}
 
 # Voice commands handled locally (no LLM round-trip). Matched fuzzily against what you say.
 # action.type: open_app | open_url | powershell | keys | prompt   (open_app target: one app, a list, or a full .exe path)
