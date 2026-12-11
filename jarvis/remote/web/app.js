@@ -59,6 +59,11 @@ function setState(s) {
 function updateButtons() {
   $("conn").className = connected ? "on" : "";
   $("conn").querySelector("span").textContent = connected ? (inCall ? "in call" : "connected") : "offline";
+  $("menuBtn").disabled = !connected;
+  $("vid").disabled = $("hands").disabled = !connected;
+  $("vid").classList.toggle("on", camVideo); $("hands").classList.toggle("on", camHands);
+  $("vid").textContent = camVideo ? "📹 Video: on" : "📹 Video call";
+  $("hands").textContent = camHands ? "✋ Hand menu: on" : "✋ Hand menu";
   $("call").disabled = !connected;
   $("call").textContent = inCall ? "Hang up" : "Call";
   $("call").classList.toggle("hang", inCall);
@@ -91,6 +96,7 @@ function connect() {
   ws.onopen = () => {
     connected = true; retry = 1000; updateButtons();
     if (listen !== null) send({ type: "listen_calls", on: listen !== "0" });
+    if (camStream) sendCamState();                 // reconnected while the camera is on
     startLocation();
   };
   ws.onmessage = (e) => (typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playPcm(e.data));
@@ -153,6 +159,10 @@ function locateNow() {
 function onEvent(ev) {
   switch (ev.type) {
     case "locate": locateNow(); break;
+    case "menu": renderMenu(ev); break;
+    case "gesture_items": gItems = ev.items || []; break;
+    case "gesture": gState = (ev.open || ev.arming > 0) ? ev : null; drawRing(); if (ev.picked) toast(`✋ ${ev.picked}`); break;
+    case "video": if (!ev.on && camVideo) setCamera(false, camHands); break;
     case "ring": ringPhone(); break;
     case "hello": $("name").textContent = ev.name || "Jarvis"; document.title = ev.name || "Jarvis"; setState(ev.state); break;
     case "state": setState(ev.value); break;
@@ -389,5 +399,141 @@ document.addEventListener("visibilitychange", async () => {
   }
 });
 window.addEventListener("pagehide", () => { if (inCall) send({ type: "call_end" }); });
+
+// ---------------------------------------------------------------- the phone's camera: video call + hand menu
+// Kav sees you through this camera (the PC gets small JPEG frames); the hand menu runs on the PC on the same
+// frames, and the ring is drawn here. Open palm = menu, point = pointer, pinch / hold = pick, fist = close.
+let camStream = null, camVideo = false, camHands = false, camTimer = null, gItems = [], gState = null;
+const grab = document.createElement("canvas");
+function sendCamState() { send({ type: "phone_cam", video: camVideo, hands: camHands, aspect: innerWidth / innerHeight }); }
+async function setCamera(video, hands) {
+  camVideo = video; camHands = hands;
+  const need = video || hands;
+  if (need && !camStream) {
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    } catch (err) {
+      camVideo = camHands = false; updateButtons();
+      toast(window.isSecureContext ? `Camera unavailable: ${err.message || err}. Allow the camera for this site.` :
+            "The camera needs HTTPS — open the https://….ts.net link from the QR code.", 6000);
+      return;
+    }
+    $("cam").srcObject = camStream;
+    try { await $("cam").play(); } catch (_) {}
+  }
+  clearInterval(camTimer); camTimer = null;
+  if (need) camTimer = setInterval(sendFrame, hands ? 100 : 350);   // the hand menu needs ~10 pictures a second
+  else if (camStream) {
+    camStream.getTracks().forEach((t) => t.stop()); camStream = null; $("cam").srcObject = null;
+    gState = null; drawRing();
+  }
+  $("stage").classList.toggle("cam", need);
+  sendCamState();
+  if (video && !inCall) await startCall();       // a video call: voice too
+  updateButtons();
+}
+function sendFrame() {
+  const v = $("cam");
+  if (!ws || ws.readyState !== 1 || !v.videoWidth || ws.bufferedAmount > 150000) return;
+  const w = 480, h = Math.round(w * v.videoHeight / v.videoWidth);
+  grab.width = w; grab.height = h; grab.getContext("2d").drawImage(v, 0, 0, w, h);
+  const url = grab.toDataURL("image/jpeg", 0.6);
+  send({ type: "frame", jpg: url.slice(url.indexOf(",") + 1) });
+}
+function ringCenters(n, W, H) {                  // same layout as jarvis/hands.py ring_centers
+  const r = 0.34 * Math.min(W, H);
+  return Array.from({ length: n }, (_, i) => {
+    const a = -Math.PI / 2 + 2 * Math.PI * i / n;
+    return [W / 2 + r * Math.cos(a), H / 2 + r * Math.sin(a)];
+  });
+}
+function drawRing() {
+  const c = $("ring"), dpr = window.devicePixelRatio || 1, W = innerWidth, H = innerHeight;
+  if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const st = gState;
+  if (!st) return;
+  if (!st.open) {                                // palm held: a ring fills where the hand is
+    if (st.hand) {
+      const x = st.hand[0] * W, y = st.hand[1] * H;
+      g.lineWidth = 5; g.lineCap = "round";
+      g.strokeStyle = "rgba(35,213,255,.3)"; g.beginPath(); g.arc(x, y, 30, 0, 2 * Math.PI); g.stroke();
+      g.strokeStyle = "#23d5ff"; g.beginPath(); g.arc(x, y, 30, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.arming); g.stroke();
+    }
+    return;
+  }
+  g.fillStyle = "rgba(0,0,0,.4)"; g.fillRect(0, 0, W, H);
+  const R = 0.085 * Math.min(W, H);
+  g.textAlign = "center"; g.textBaseline = "middle";
+  ringCenters(gItems.length, W, H).forEach(([x, y], i) => {
+    const hov = st.hover === i, r = R * (hov ? 1.12 : 1);
+    g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI);
+    g.fillStyle = hov ? "rgba(35,213,255,.7)" : "rgba(10,15,27,.9)"; g.fill();
+    g.lineWidth = hov ? 2.5 : 1.5; g.strokeStyle = "#23d5ff"; g.stroke();
+    if (hov && st.dwell > 0) {
+      g.beginPath(); g.arc(x, y, r + 5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.dwell);
+      g.lineWidth = 4; g.lineCap = "round"; g.strokeStyle = "#fff"; g.stroke();
+    }
+    const it = gItems[i] || {};
+    g.fillStyle = "#fff";
+    g.font = `${Math.round(R * 0.6)}px sans-serif`; g.fillText(it.icon || "•", x, y - R * 0.2);
+    g.font = `600 ${Math.max(9, Math.round(R * 0.26))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+    g.fillText(it.label || "", x, y + R * 0.45);
+  });
+  g.fillStyle = "rgba(230,237,247,.75)"; g.font = "13px -apple-system, Roboto, sans-serif";
+  g.fillText("point and hold, or pinch", W / 2, H / 2 - 9); g.fillText("fist = close", W / 2, H / 2 + 9);
+  if (st.pointer) {
+    const x = st.pointer[0] * W, y = st.pointer[1] * H;
+    const gr = g.createRadialGradient(x, y, 0, x, y, 22);
+    gr.addColorStop(0, "rgba(35,213,255,.85)"); gr.addColorStop(1, "rgba(35,213,255,0)");
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, 22, 0, 2 * Math.PI); g.fill();
+    g.fillStyle = "#fff"; g.beginPath(); g.arc(x, y, 5, 0, 2 * Math.PI); g.fill();
+  }
+}
+$("vid").onclick = () => setCamera(!camVideo, camHands);
+$("hands").onclick = () => {
+  if (!camHands) toast("Open your palm to the camera and hold it a moment", 3500);
+  setCamera(camVideo, !camHands);
+};
+window.addEventListener("resize", () => { if (camStream) sendCamState(); drawRing(); });
+
+// ---------------------------------------------------------------- the PC's tray menu (☰)
+const openSubs = new Set();
+function renderMenu(ev) {
+  $("mStatus").textContent = ev.status || "";
+  const box = $("mItems"); box.innerHTML = "";
+  if (!ev.items || !ev.items.length) { box.textContent = "The menu isn't available (restart Kav on the PC)."; return; }
+  const entry = (e, inSub) => {
+    const b = document.createElement("button");
+    b.className = "mi" + (e.checked ? " on" : "") + (inSub && e.kind === "toggle" ? " choice" : "");
+    b.disabled = e.enabled === false;
+    const tip = e.tip ? `<span class="tip">${esc(e.tip)}</span>` : "";
+    const right = e.kind === "toggle" && !inSub ? `<span class="sw"></span>`
+      : e.kind === "sub" ? `<span class="val">${esc(e.value || "")} ${openSubs.has(e.id) ? "▴" : "▾"}</span>` : "";
+    b.innerHTML = `<span class="ic">${e.icon || ""}</span><span class="tx">${esc(e.label)}${tip}</span>${right}`;
+    b.onclick = () => {
+      if (e.kind === "sub") { openSubs.has(e.id) ? openSubs.delete(e.id) : openSubs.add(e.id); renderMenu(ev); return; }
+      if (e.confirm && !confirm(`${e.label}?`)) return;
+      if (e.kind === "toggle") { e.checked = !e.checked; b.classList.toggle("on", e.checked); }
+      send({ type: "menu_do", id: e.id });
+    };
+    return b;
+  };
+  for (const e of ev.items) {
+    if (e.kind === "section") {
+      const d = document.createElement("div"); d.className = "msec"; d.textContent = e.label; box.appendChild(d); continue;
+    }
+    box.appendChild(entry(e, false));
+    if (e.kind === "sub") {
+      const s = document.createElement("div"); s.className = "subs" + (openSubs.has(e.id) ? " open" : "");
+      for (const c of e.items) if (c.kind !== "section") s.appendChild(entry(c, true));
+      box.appendChild(s);
+    }
+  }
+}
+$("menuBtn").onclick = () => { $("sheet").classList.add("open"); send({ type: "menu" }); };
+$("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.remove("open"); };
 
 setState("offline"); updateButtons(); connect();

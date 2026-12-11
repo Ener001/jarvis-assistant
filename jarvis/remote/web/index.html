@@ -57,6 +57,34 @@
   form button { padding:0 16px; }
   #pair { display:none; padding:24px; text-align:center; color:var(--dim); }
   #pair b { color:var(--fg); }
+  #cam { display:none; }
+  #stage.cam #orb { display:none; }
+  #stage.cam #cam { display:block; width:min(70vw,300px); aspect-ratio:3/4; object-fit:cover; border-radius:18px;
+    border:1px solid var(--line); transform:scaleX(-1); background:#000; }
+  #ring { position:fixed; inset:0; width:100vw; height:100vh; pointer-events:none; z-index:9; }
+  #vid.on, #hands.on { background:#1f5d8a; }
+  #menuBtn { background:none; padding:4px 10px; font-size:22px; color:var(--fg); border-radius:10px; }
+  header .right { display:flex; align-items:center; gap:6px; }
+  #sheet { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; z-index:10; }
+  #sheet.open { display:block; }
+  #sheet .panel { position:absolute; left:0; right:0; bottom:0; max-height:86vh; overflow-y:auto;
+    background:#0a0f1b; border-top:1px solid var(--line); border-radius:18px 18px 0 0;
+    padding:10px 14px calc(18px + env(safe-area-inset-bottom)); -webkit-overflow-scrolling:touch; }
+  #sheet .grab { width:42px; height:5px; border-radius:3px; background:#2a3550; margin:2px auto 8px; }
+  #mStatus { color:var(--dim); font-size:13px; padding:0 4px 4px; }
+  .msec { color:#5f7aa6; font-size:11px; font-weight:600; letter-spacing:.15em; padding:14px 4px 6px; }
+  .mi { display:flex; align-items:center; gap:12px; width:100%; text-align:left; background:var(--card);
+    border:1px solid var(--line); border-radius:12px; padding:11px 12px; margin:5px 0; font-size:15px; }
+  .mi .ic { width:24px; text-align:center; font-size:18px; }
+  .mi .tx { flex:1; min-width:0; } .mi .tip { display:block; color:var(--dim); font-size:12px; margin-top:1px; }
+  .mi .val { color:var(--accent); font-size:13px; }
+  .sw { width:44px; height:26px; border-radius:13px; background:#25304a; position:relative; flex:0 0 auto; transition:.15s; }
+  .sw::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%;
+    background:#8794ad; transition:.15s; }
+  .mi.on .sw { background:var(--accent); } .mi.on .sw::after { left:21px; background:#fff; }
+  .subs { display:none; padding-left:14px; } .subs.open { display:block; }
+  .mi.choice.on { border-color:var(--accent); } .mi.choice.on .tx::after { content:"  ●"; color:var(--accent); }
+  .mi:disabled { opacity:.4; }
   #toast { position:fixed; left:50%; top:calc(env(safe-area-inset-top) + 12px); transform:translateX(-50%);
     background:#1a2338; padding:8px 14px; border-radius:10px; font-size:14px; display:none; max-width:90vw; }
 </style>
@@ -64,8 +92,17 @@
 <body>
 <header>
   <h1 id="name">Jarvis</h1>
-  <div id="conn"><i></i><span>offline</span></div>
+  <div class="right">
+    <div id="conn"><i></i><span>offline</span></div>
+    <button id="menuBtn" aria-label="Menu" disabled>☰</button>
+  </div>
 </header>
+
+<div id="sheet"><div class="panel">
+  <div class="grab"></div>
+  <div id="mStatus"></div>
+  <div id="mItems"></div>
+</div></div>
 
 <div id="pair">
   <p><b>Not paired yet.</b></p>
@@ -74,6 +111,7 @@
 
 <div id="stage">
   <canvas id="orb" width="560" height="560" aria-label="Jarvis"></canvas>
+  <video id="cam" playsinline muted autoplay></video>
   <div id="state"></div>
   <div id="status"></div>
 </div>
@@ -109,12 +147,17 @@
     <button id="listen" style="flex:1;padding:10px 0;font-size:14px">🎧 Hear calls: on</button>
     <button id="barge" style="flex:1;padding:10px 0;font-size:14px">🗣 Interrupt: on</button>
   </div>
+  <div class="row" style="margin-top:10px">
+    <button id="vid" style="flex:1;padding:10px 0;font-size:14px" disabled>📹 Video call</button>
+    <button id="hands" style="flex:1;padding:10px 0;font-size:14px" disabled>✋ Hand menu</button>
+  </div>
   <form id="ask" autocomplete="off">
     <input type="text" id="text" placeholder="Type a message…" enterkeyhint="send" disabled>
     <button type="submit" id="send" disabled>Send</button>
   </form>
 </div>
 <div id="toast"></div>
-<script src="/static/app.js?v=6"></script>
+<canvas id="ring"></canvas>
+<script src="/static/app.js?v=8"></script>
 </body>
 </html>

@@ -497,6 +497,8 @@ def main():
     bus.state_changed.connect(lambda s: nice.set_status(*status_text.get(s, (s.title(), "#8794ad"))))
     nice.set_status(*status_text["loading"])
     plain_menu, menu = menu, nice                    # keep the owner of the actions alive
+    from .ui.phone_menu import PhoneMenu
+    orch.phone_menu = PhoneMenu(nice, getattr(orch, "audit", None))   # the same menu in the phone app (☰)
 
     def on_mode(mode: str):
         for k, a in mode_actions.items():

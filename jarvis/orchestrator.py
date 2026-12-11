@@ -250,12 +250,90 @@ class Orchestrator:
             self._call(lambda: asyncio.ensure_future(self.registry.execute("open_application",
                                                                           {"name": str(a.get("target"))}, self.ctx)))
 
+    # ------------------------------------------------------------ the phone's camera: video call / hand menu on the phone
+    def phone_camera(self, client, video: bool, hands_on: bool, aspect: float = 0.5):
+        """The phone app turned its camera on / off (called on the event loop by the phone server).
+        video: Kav sees you through the phone (the video conversation uses it). hands_on: the hand menu, drawn on
+        the phone's screen."""
+        from . import vision
+        cam = getattr(self, "phone_cam", None)
+        self._phone_aspect = min(3.0, max(0.25, float(aspect or 0.5)))
+        if (video or hands_on) and cam is None:
+            cam = self.phone_cam = vision.PhoneCamera((self.cfg.get("camera") or {}).get("owner_threshold"))
+            cam.faceid = self.ctx.extra.get("faceid")
+            cam.start()
+        if video and cam is not None and self.camera is not cam:
+            old, self.camera = self.camera, cam
+            self.ctx.extra["camera"] = cam
+            if old is not None and not self.camera_still_used(old, "video"):
+                threading.Thread(target=old.stop, daemon=True).start()
+            self.bus.video_changed.emit(True)
+            log.info("video conversation on (phone camera)")
+        elif not video and cam is not None and self.camera is cam:
+            self.camera = None
+            self.ctx.extra.pop("camera", None)
+            self.bus.video_changed.emit(False)
+            log.info("video conversation off (phone camera)")
+        t = getattr(self, "_phone_gesture_thread", None)
+        if hands_on and cam is not None and not (t is not None and t.is_alive()):
+            self._phone_gesture_stop = False
+            self._phone_gesture_thread = threading.Thread(target=self._phone_gesture_loop, args=(client, cam),
+                                                          name="phone-gestures", daemon=True)
+            self._phone_gesture_thread.start()
+        elif not hands_on:
+            self._phone_gesture_stop = True
+        if not (video or hands_on) and cam is not None:
+            self.phone_cam = None
+            threading.Thread(target=cam.stop, daemon=True).start()
+
+    def _phone_gesture_loop(self, client, cam):
+        import cv2
+        from . import hands
+        items = self.gesture_items()
+        client.send_event(type="gesture_items", items=[{"icon": i.get("icon", ""), "label": i.get("label", "")}
+                                                       for i in items])
+        try:
+            tracker = hands.HandTracker()
+            ctl = hands.GestureController(len(items),
+                                          hit=lambda x, y: hands.ring_hit(x, y, len(items), self._phone_aspect))
+            seen, shown = 0.0, False
+            log.info("hand menu on the phone")
+            while not self._phone_gesture_stop and getattr(self, "phone_cam", None) is cam:
+                if cam.last_frame_at == seen:          # only new pictures from the phone
+                    time.sleep(0.03)
+                    continue
+                seen = cam.last_frame_at
+                frame, _ = cam.latest()
+                if frame is None:
+                    continue
+                if frame.shape[1] > 640:
+                    frame = cv2.resize(frame, (640, int(640 * frame.shape[0] / frame.shape[1])))
+                lm = tracker.find(frame)
+                pose = hands.read_pose(lm, frame.shape[1], frame.shape[0]) if lm is not None else None
+                st = ctl.step(pose)
+                visible = st.open or st.arming > 0
+                if visible or shown or st.picked is not None:
+                    client.send_event(type="gesture", open=st.open, arming=round(st.arming, 2), hand=st.hand,
+                                      pointer=st.pointer, hover=st.hover, dwell=round(st.dwell, 2),
+                                      picked=None if st.picked is None else items[st.picked].get("label", ""))
+                shown = visible
+                if st.picked is not None:
+                    self.run_gesture_action(items[st.picked])
+        except Exception as e:
+            log.exception("phone hand menu failed")
+            client.send_event(type="notify", title="Hand menu", text=f"Stopped: {e}")
+        finally:
+            client.send_event(type="gesture", open=False, arming=0, hand=None, pointer=None, hover=None, dwell=0,
+                              picked=None)
+            log.info("hand menu on the phone off")
+
     # ------------------------------------------------------------ one webcam, shared
     def running_camera(self):
         """The webcam if someone already has it open (video conversation, security mode, hand menu)."""
         guard = getattr(self, "guard", None)
+        from .vision import PhoneCamera
         for c in (self.camera, getattr(guard, "cam", None), getattr(self, "_gesture_cam", None)):
-            if c is not None and c.running:
+            if c is not None and c.running and not isinstance(c, PhoneCamera):   # the phone's isn't the webcam
                 return c
         return None
 
@@ -263,7 +341,7 @@ class Orchestrator:
         """Whether anyone but `releasing` ("video" / "guard" / "gesture") still uses this camera."""
         guard = getattr(self, "guard", None)
         users = {"video": self.camera, "guard": guard.cam if guard is not None and guard.on else None,
-                 "gesture": getattr(self, "_gesture_cam", None)}
+                 "gesture": getattr(self, "_gesture_cam", None), "phone": getattr(self, "phone_cam", None)}
         return any(c is cam for who, c in users.items() if who != releasing)
 
     async def _set_video(self, on: bool, announce: bool = False):

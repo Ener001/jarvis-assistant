@@ -204,6 +204,51 @@ class Camera:
             cap.release()
 
 
+class PhoneCamera(Camera):
+    """The phone app's camera instead of the webcam: JPEG frames arrive over the phone connection
+    (push_jpeg, from any thread); faces are analysed like the webcam's."""
+
+    def __init__(self, threshold: float | None = None, analyse_every: float = 0.6):
+        super().__init__(-1, threshold, analyse_every)
+        self._jpeg: bytes | None = None
+        self._new = threading.Event()
+        self.last_frame_at = 0.0
+
+    def push_jpeg(self, data: bytes):
+        self._jpeg = data
+        self._new.set()
+
+    def _run(self):
+        import cv2
+        try:
+            if self.faceid is None:
+                self.faceid = FaceID(self.threshold)
+        except Exception as e:
+            log.exception("face recognition unavailable")
+            self.error = f"Face recognition unavailable: {e}"
+        last = 0.0
+        while not self._stop.is_set():
+            if not self._new.wait(0.5):
+                continue
+            self._new.clear()
+            data = self._jpeg
+            frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+            if frame is None:
+                continue
+            self.last_frame_at = time.time()
+            faces = None
+            if self.faceid is not None and time.time() - last >= self.analyse_every:
+                last = time.time()
+                try:
+                    faces = self.faceid.identify(frame)
+                except Exception:
+                    log.exception("face analysis failed")
+            with self._lock:
+                self._frame = frame
+                if faces is not None:
+                    self._faces = faces
+
+
 def jpeg_block(frame: np.ndarray, max_long_edge: int = 768, quality: int = 80) -> dict:
     import cv2
     h, w = frame.shape[:2]

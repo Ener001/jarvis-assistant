@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import json
 import logging
@@ -93,6 +94,7 @@ class RemoteServer:
         b.confirm_request.connect(lambda t: self._event(type="confirm_request", text=t), direct)
         b.confirm_done.connect(lambda: self._event(type="confirm_done"), direct)
         b.notify.connect(lambda title, msg: self._event(type="notify", title=title, text=msg), direct)
+        b.video_changed.connect(lambda on: self._event(type="video", on=bool(on)), direct)
 
     def _event(self, **event):
         c = self.client
@@ -193,6 +195,7 @@ class RemoteServer:
                 from .. import location
                 location.ask_phone = None
                 self.client = None
+                self.orch.phone_camera(client, False, False)
             sender.cancel()
             log.info("phone disconnected")
         return ws
@@ -230,5 +233,23 @@ class RemoteServer:
         elif t == "location":
             from .. import location
             location.set_phone(m.get("lat"), m.get("lon"), m.get("acc"))
+        elif t == "frame" and isinstance(m.get("jpg"), str):      # a picture from the phone's camera
+            cam = getattr(o, "phone_cam", None)
+            if cam is not None:
+                try:
+                    cam.push_jpeg(base64.b64decode(m["jpg"]))
+                except ValueError:
+                    pass
+        elif t == "phone_cam":
+            o.phone_camera(client, bool(m.get("video")), bool(m.get("hands")), m.get("aspect") or 0.5)
+        elif t in ("menu", "menu_do"):                  # the tray menu, mirrored in the phone app
+            pm = getattr(o, "phone_menu", None)
+            reply = lambda snap: client.send_event(type="menu", **snap)     # noqa: E731
+            if pm is None:
+                client.send_event(type="menu", status="", items=[])
+            elif t == "menu":
+                pm.request(reply)
+            else:
+                pm.run(str(m.get("id", "")), reply)
         elif t == "ping":
             client.send_event(type="pong")

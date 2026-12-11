@@ -268,6 +268,29 @@ class GestureController:
         self._fist_since = self._hover_since = None
 
 
+# ---------------------------------------------------------------- the ring on the phone screen
+PHONE_RING, PHONE_ITEM = 0.34, 0.085     # ring radius / item radius as a share of the screen's short side
+
+
+def ring_centers(n: int, aspect: float, ring: float = PHONE_RING) -> list[tuple[float, float]]:
+    """Item centres (0..1 of width / height) on a screen with aspect = width / height. The phone app draws
+    the same layout (app.js ringCenters)."""
+    short = min(aspect, 1.0)                       # short side, in units of the height
+    rx, ry = ring * short / aspect, ring * short
+    return [(0.5 + rx * math.cos(-math.pi / 2 + 2 * math.pi * i / n),
+             0.5 + ry * math.sin(-math.pi / 2 + 2 * math.pi * i / n)) for i in range(n)]
+
+
+def ring_hit(x: float, y: float, n: int, aspect: float) -> int | None:
+    short = min(aspect, 1.0)
+    best, dist = None, PHONE_ITEM * 1.45 * short   # in units of the height
+    for i, (cx, cy) in enumerate(ring_centers(n, aspect)):
+        d = math.hypot((x - cx) * aspect, y - cy)
+        if d < dist:
+            best, dist = i, d
+    return best
+
+
 # ---------------------------------------------------------------- the menu's default items
 def default_items(lang: str) -> list[dict]:
     tr = lang == "tr"
