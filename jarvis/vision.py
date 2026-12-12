@@ -226,7 +226,7 @@ class PhoneCamera(Camera):
         except Exception as e:
             log.exception("face recognition unavailable")
             self.error = f"Face recognition unavailable: {e}"
-        last = 0.0
+        last = logged = 0.0
         while not self._stop.is_set():
             if not self._new.wait(0.5):
                 continue
@@ -243,6 +243,11 @@ class PhoneCamera(Camera):
                     faces = self.faceid.identify(frame)
                 except Exception:
                     log.exception("face analysis failed")
+                if faces is not None and time.time() - logged >= 10:   # how well the phone's picture matches you
+                    logged = time.time()
+                    log.info("phone camera %dx%d: %s (owner threshold %.2f)", frame.shape[1], frame.shape[0],
+                             ", ".join(f"face {f.box[2]}px match {f.score:.2f}" for f in faces) or "no face",
+                             self.faceid.threshold)
             with self._lock:
                 self._frame = frame
                 if faces is not None:

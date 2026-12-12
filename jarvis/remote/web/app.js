@@ -40,6 +40,10 @@ let barge = localStorage.getItem("jarvis_barge") !== "0";
 // A WhatsApp call Jarvis placed (PC tells us): you can talk in it too, take it over, or end it.
 let wa = { active: false, name: "", talk: false, source: "", takeover: false };
 let pre = [], loudRun = 0;
+// How much of Jarvis's own voice comes back into the mic (mic level / playback level), learned while it speaks.
+// It changes with the room, the volume and the camera (Android switches to a more sensitive mic when the camera
+// is on), so a fixed ratio took the echo for you talking and cut Jarvis off.
+let leak = 0, playStart = 0, loudHist = [];
 function frameRms(buf) {
   const a = new Int16Array(buf); let s = 0;
   for (let i = 0; i < a.length; i++) s += a[i] * a[i];
@@ -216,12 +220,18 @@ async function startCall() {
       const relay = wa.active && wa.talk && wa.source === "phone";   // our mic goes into the WhatsApp call
       if (relay) { pre = []; ws.send(e.data); return; }               // talking in the call: always send (playback is turned down)
       if (ctx.currentTime < nextTime + echoTail) {                    // something is playing on this phone
-        // only a voice clearly louder than the playback (its echo) counts as you talking
+        // only a voice clearly louder than the playback's echo counts as you talking
         const v = frameRms(e.data), echo = rms(outAnalyser);
-        const loud = v > (speaker ? Math.max(0.04, echo * 1.4) : Math.max(0.02, echo * 0.6));
-        loudRun = loud ? loudRun + 1 : 0;
-        if (!relay && barge && state === "speaking" && loudRun >= 3) {   // ~240 ms of you: stop Jarvis, listen
-          loudRun = 0; stopPlayback(); send({ type: "barge_in" });
+        if (echo > 0.004) {                                           // learn the echo (not your voice: that's much louder)
+          const r = v / echo;
+          if (!leak) leak = r; else if (r < leak * 2) leak = leak * 0.9 + r * 0.1;
+        }
+        const settling = ctx.currentTime - playStart < 0.7;          // the echo jumps when playback starts
+        const need = Math.max(speaker ? 0.05 : 0.02, echo * Math.max(speaker ? 1.4 : 0.6, leak * 1.3));
+        loudHist.push(!settling && v > need); if (loudHist.length > 7) loudHist.shift();
+        loudRun = loudHist.filter(Boolean).length;
+        if (!relay && barge && state === "speaking" && loudRun >= 5) {   // you, in 5 of the last 7 frames (~0.5 s)
+          loudRun = 0; loudHist = []; stopPlayback(); send({ type: "barge_in" });
           for (const f of pre) ws.send(f);
           pre = []; ws.send(e.data); return;
         }
@@ -239,7 +249,7 @@ async function startCall() {
       outGain = ctx.createGain(); outAnalyser = ctx.createAnalyser(); outAnalyser.fftSize = 512;
       outGain.connect(outAnalyser); outAnalyser.connect(ctx.destination);
     }
-    inCall = true; muted = false; updateButtons();
+    inCall = true; muted = false; leak = 0; updateButtons();
     send({ type: "call_start" });
     try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
   } catch (err) {
@@ -272,6 +282,7 @@ function playPcm(buf) {
   const src = ctx.createBufferSource();
   src.buffer = audio; src.connect(outGain);
   const t = Math.max(ctx.currentTime + 0.06, nextTime);
+  if (nextTime < ctx.currentTime) { playStart = t; loudHist = []; }   // playback starts (again) now
   src.start(t); nextTime = t + audio.duration;
   sources.push(src);
   src.onended = () => { sources = sources.filter((s) => s !== src); };
@@ -416,7 +427,7 @@ async function setCamera(video, hands) {
   if (need && !camStream) {
     try {
       camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     } catch (err) {
       camVideo = camHands = false; updateButtons();
       toast(window.isSecureContext ? `Camera unavailable: ${err.message || err}. Allow the camera for this site.` :
@@ -427,6 +438,7 @@ async function setCamera(video, hands) {
     try { await $("cam").play(); } catch (_) {}
   }
   clearInterval(camTimer); camTimer = null;
+  leak = 0;                                        // the camera changes the mic: learn the echo again
   if (need) camTimer = setInterval(sendFrame, hands ? 100 : 350);   // the hand menu needs ~10 pictures a second
   else if (camStream) {
     camStream.getTracks().forEach((t) => t.stop()); camStream = null; $("cam").srcObject = null;
@@ -440,9 +452,10 @@ async function setCamera(video, hands) {
 function sendFrame() {
   const v = $("cam");
   if (!ws || ws.readyState !== 1 || !v.videoWidth || ws.bufferedAmount > 150000) return;
-  const w = 480, h = Math.round(w * v.videoHeight / v.videoWidth);
+  // video: sharper pictures, so face recognition knows you (it was set up with the PC's webcam)
+  const w = camVideo ? 720 : 480, h = Math.round(w * v.videoHeight / v.videoWidth);
   grab.width = w; grab.height = h; grab.getContext("2d").drawImage(v, 0, 0, w, h);
-  const url = grab.toDataURL("image/jpeg", 0.6);
+  const url = grab.toDataURL("image/jpeg", camVideo ? 0.8 : 0.6);
   send({ type: "frame", jpg: url.slice(url.indexOf(",") + 1) });
 }
 const RING = 0.34, ITEM = 0.085, CENTER = 0.13;   // same as jarvis/hands.py (PHONE_RING, PHONE_ITEM, CENTER)
