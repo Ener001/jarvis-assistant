@@ -209,35 +209,47 @@ camera:
 # Tray -> "Hand menu (camera)". Changes here apply the next time the menu opens (no restart).
 gestures:
   enabled: false                  # start it with Kav
-  hold_to_open: 0.5               # seconds of open palm to open it
-  dwell: 1.2                      # seconds of pointing at an item to pick it (0 = only a pinch picks)
-  close_after_pick: true          # false: stays open after an action (e.g. Vol + several times)
-  pointer_hand: right             # with two hands up, the one that points: right | left
-  area: 0.7                       # share of the camera picture the pointer moves in (smaller = less arm movement)
+  # Each hand has its own menu: hold an open palm (that hand) and its ring opens. Move the hand a little toward
+  # an item to point at it, pinch (either hand) or rest on it to pick. Fist = one level up (at the top: close),
+  # two fists = close. Right hand: Kav and the PC; left hand: media, volume, scrolling (stays open).
+  hold_to_open: 0.5               # seconds of open palm to open a menu
+  dwell: 1.0                      # seconds of resting on an item to pick it (0 = only a pinch picks)
+  move: 0.09                      # how far you move your hand to reach an item (share of the camera picture;
+                                  #   smaller = less movement, larger = steadier)
   only_me: true                   # only your hands, not the people next to you: a hand counts when its arm points
                                   # at your body and it's within your reach (works when the other person's face
                                   # isn't in the picture); hands that were yours are followed frame to frame
-  items: []                       # [] = the built-in tree. Your own: a list of items, each
-                                  #   {icon, label, action}            -> does something
-                                  #   {icon, label, items: [...]}      -> opens a sub-ring (as deep as you like)
-                                  # action: {type: listen | stop | new_conversation
-                                  #          | prompt (prompt: "...", with_screen: true/false)   -> asks Kav
-                                  #          | keys (keys: [ctrl, c])                            -> presses keys
-                                  #          | tool (name: set_timer, args: {seconds: 300})      -> runs a tool
-                                  #          | open_url (url: ...) | open_app (target: spotify)}
+  swap_hands: false               # true if right and left come out the wrong way round
+  close_after_pick: true          # both menus: close after an action (false: stay open, pinch again to repeat)
+  right:                          # the right hand's menu
+    close_after_pick: true
+    items: []                     # [] = the built-in one
+  left:                           # the left hand's menu
+    close_after_pick: false
+    items: []
+  # items: [...] here (not under right/left) = the same menu for both hands.
+  # An item is one of
+  #   {icon, label, action}            -> does something
+  #   {icon, label, items: [...]}      -> opens a sub-ring (as deep as you like; "Back" is added to it)
+  #   {icon, label, slider: {up: action, down: action, step: 0.3}}
+  #                                    -> move your hand up / down: one action per step (step = share of `move`)
+  # action: {type: listen | stop | new_conversation
+  #          | prompt (prompt: "...", with_screen: true/false)   -> asks Kav
+  #          | keys (keys: [ctrl, c])                            -> presses keys (volumeup, nexttrack, ...)
+  #          | scroll (amount: 3 | -3)                           -> scrolls the window under the mouse
+  #          | tool (name: set_timer, args: {seconds: 300})      -> runs a tool
+  #          | open_url (url: ...) | open_app (target: spotify)}
   # example:
-  # items:
-  #   - {icon: "🎙", label: Konuş, action: {type: listen}}
-  #   - icon: "🎵"
-  #     label: Müzik
-  #     items:
-  #       - {icon: "⏯", label: Oynat, action: {type: keys, keys: [playpause]}}
-  #       - {icon: "⏭", label: Sonraki, action: {type: keys, keys: [nexttrack]}}
-  #       - icon: "📻"
-  #         label: Listeler
-  #         items:
-  #           - {icon: "🎧", label: Lo-fi, action: {type: prompt, prompt: "Lo-fi müzik çal"}}
-  #   - {icon: "🌐", label: YouTube, action: {type: open_url, url: "https://youtube.com"}}
+  # left:
+  #   close_after_pick: false
+  #   items:
+  #     - {icon: "⏯", label: Oynat, action: {type: keys, keys: [playpause]}}
+  #     - {icon: "🔊", label: Ses, slider: {up: {type: keys, keys: [volumeup]}, down: {type: keys, keys: [volumedown]}}}
+  #     - icon: "📻"
+  #       label: Listeler
+  #       items:
+  #         - {icon: "🎧", label: Lo-fi, action: {type: prompt, prompt: "Lo-fi müzik çal"}}
+  #     - {icon: "🌐", label: YouTube, action: {type: open_url, url: "https://youtube.com"}}
 
 # Voice commands handled locally (no LLM round-trip). Matched fuzzily against what you say.
 # action.type: open_app | open_url | powershell | keys | prompt   (open_app target: one app, a list, or a full .exe path)

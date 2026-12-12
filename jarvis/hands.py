@@ -5,10 +5,10 @@ extra packages), downloaded on first use into models/. The pre / post-processing
 mp_palmdet.py / mp_handpose.py (Apache-2.0). Frames stay on this PC.
 
 Gestures (with the picture mirrored, like the preview):
-- open palm, held ~0.5 s       -> the menu opens
-- index fingertip              -> the pointer
-- pinch (thumb + index touch)  -> pick the item under the pointer (or keep pointing at it ~1.2 s)
-- fist, or no hand for 3 s     -> the menu closes
+- open palm, held ~0.5 s       -> that hand's menu opens (right and left hands have their own), centred on the hand
+- move the hand a little       -> points at the item in that direction
+- pinch (thumb + index touch)  -> pick it (either hand), or rest on it ~1 s
+- fist                         -> one level up (at the top: close); two fists close; hand gone 2 s: close
 """
 from __future__ import annotations
 
@@ -119,9 +119,10 @@ class HandLandmarks:
             return None
         blob = cv2.resize(hand, tuple(int(v) for v in self.SIZE), interpolation=cv2.INTER_AREA).astype(np.float32)
         self.net.setInput(blob[np.newaxis] / 255.0)
-        landmarks, conf, _handed, _world = self.net.forward(self.net.getUnconnectedOutLayersNames())
+        landmarks, conf, handed, _world = self.net.forward(self.net.getUnconnectedOutLayersNames())
         if float(conf[0][0]) < self.conf:
             return None
+        self.last_handed = float(np.asarray(handed).ravel()[0])
         lm = landmarks[0].reshape(-1, 3).astype(np.float64)
         s = max((rbox[1] - rbox[0]) / self.SIZE)
         lm[:, :2] = (lm[:, :2] - self.SIZE / 2) * s
@@ -142,10 +143,12 @@ class HandTracker:
         self.palm = PalmDetector()
         self.hand = HandLandmarks()
         self.max_hands = max_hands
+        self.handed: dict[int, float] = {}        # id(landmarks) -> the model's left / right score (last frame)
 
     def find_all(self, frame: np.ndarray) -> list[np.ndarray]:
         palms = self.palm.detect(frame)
         out: list[np.ndarray] = []
+        self.handed = {}
         for palm in palms[np.argsort(-palms[:, -1])][: self.max_hands + 1]:
             lm = self.hand.estimate(frame, palm)
             if lm is None:
@@ -154,6 +157,7 @@ class HandTracker:
             if any(np.linalg.norm(lm[0, :2] - o[0, :2]) < 0.5 * size for o in out):   # the same hand twice
                 continue
             out.append(lm)
+            self.handed[id(lm)] = getattr(self.hand, "last_handed", 0.5)
             if len(out) == self.max_hands:
                 break
         return out
@@ -173,20 +177,29 @@ class Pose:
     fist: bool
     pinch: bool
     pointer: tuple[float, float]           # index fingertip, 0..1 in the mirrored picture
+    palm: tuple[float, float] = (0.5, 0.5)  # palm centre, 0..1 mirrored: steadier, and a pinch doesn't move it
+    pinch_d: float = 1.0                   # thumb tip <-> index tip, in hand sizes
+    aspect: float = 16 / 9                 # the picture's width / height
+    side: str = ""                         # "right" / "left": which of your hands (assign_sides)
+    handed: float | None = None            # the hand model's left / right score
 
 
-def read_pose(lm: np.ndarray, width: int, height: int) -> Pose:
+def read_pose(lm: np.ndarray, width: int, height: int, handed: float | None = None) -> Pose:
     p = lm[:, :2]
     d = lambda a, b: float(np.linalg.norm(p[a] - p[b]))    # noqa: E731
     size = max(d(0, 9), 1.0)                               # wrist -> middle finger base
     extended = [d(0, tip) > d(0, pip) * 1.12 for tip, pip in zip(TIPS, PIPS)]
     thumb_out = d(4, 5) > 0.55 * size
-    pinch = d(4, 8) < 0.28 * size
+    pinch_d = d(4, 8) / size
+    pinch = pinch_d < 0.30 and d(0, 8) > 0.95 * size       # the index finger reaches out (not curled in a fist)
     x, y = p[8]
-    return Pose(open_palm=all(extended) and thumb_out and not pinch,
+    cx, cy = p[[0, 5, 9, 13, 17]].mean(0)
+    return Pose(open_palm=all(extended) and thumb_out and pinch_d > 0.45,
                 fist=not any(extended) and not pinch,
                 pinch=pinch,
-                pointer=(1 - x / width, y / height))
+                pointer=(1 - x / width, y / height),
+                palm=(1 - cx / width, cy / height),
+                pinch_d=pinch_d, aspect=width / max(height, 1), handed=handed)
 
 
 class OwnerHands:
@@ -205,6 +218,7 @@ class OwnerHands:
         self._was_owner = False
         self._prev: list[tuple[float, float, float]] = []      # wrists kept last time (x, y, hand size), hand px
         self._prev_at = 0.0
+        self.last_x = 0.5                                       # your body's middle, 0..1 of the (unmirrored) frame
 
     def _my_face(self, faces, now: float):
         owner = [f for f in faces if getattr(f, "is_owner", False)]
@@ -226,8 +240,10 @@ class OwnerHands:
         me = self._my_face(list(faces or []), now)
         w, h = size
         if me is None:
+            self.last_x = 0.5
             return w * 0.5, h * 1.0, w * 0.34, w * 0.46
         cx, cy, fw = me[0] * scale, me[1] * scale, me[2] * scale
+        self.last_x = min(1.0, max(0.0, cx / max(w, 1)))
         return cx, cy + 3.5 * fw, max(2.2 * fw, w * 0.08), max(3.2 * fw, w * 0.18)
 
     def pick(self, lms: list, faces, scale: float = 1.0, size: tuple[int, int] = (640, 360),
@@ -266,91 +282,192 @@ class OwnerHands:
         return [t[2] for t in keep]
 
 
-BACK = -1        # MenuState.hover when the pointer is on the centre of the ring (one level up)
+DEAD = 0.42      # the cursor within this share of the ring's radius from the centre: nothing is chosen
+REACH = 1.4      # the cursor never goes further out than this: the centre follows the hand (no long way back)
+
+
+class OneEuro:
+    """One Euro filter (Casiez et al.): steady when the hand is still, little lag when it moves fast."""
+
+    def __init__(self, min_cutoff: float = 1.5, beta: float = 6.0, d_cutoff: float = 1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self._x = self._dx = None
+        self._t = 0.0
+
+    @staticmethod
+    def _alpha(cutoff: float, dt: float) -> float:
+        tau = 1.0 / (2 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, x, t: float):
+        x = np.asarray(x, dtype=np.float64)
+        if self._x is None:
+            self._x, self._dx, self._t = x, np.zeros_like(x), t
+            return tuple(x)
+        dt = max(1e-3, t - self._t)
+        self._t = t
+        dx = (x - self._x) / dt
+        self._dx = self._dx + self._alpha(self.d_cutoff, dt) * (dx - self._dx)
+        cutoff = self.min_cutoff + self.beta * float(np.linalg.norm(self._dx))
+        self._x = self._x + self._alpha(cutoff, dt) * (x - self._x)
+        return tuple(self._x)
+
+
+def assign_sides(poses: list[Pose], body_x: float = 0.5, margin: float = 0.1) -> list[Pose]:
+    """Which of your hands each one is ("right" / "left"), in the mirrored picture. Two hands: the one on the
+    right is your right. One hand: the side of your body it's on; right in front of you, the hand model's guess
+    (it assumes a mirrored picture and ours isn't, so its "right" is your left)."""
+    if len(poses) >= 2:
+        a, b = sorted(poses[:2], key=lambda p: p.palm[0])
+        a.side, b.side = "left", "right"
+        return poses
+    for p in poses:
+        off = p.palm[0] - body_x
+        if abs(off) < margin and p.handed is not None:
+            p.side = "left" if p.handed > 0.5 else "right"
+        else:
+            p.side = "right" if off >= 0 else "left"
+    return poses
+
+
+def read_hands(tracker: HandTracker, mine: OwnerHands, frame: np.ndarray, faces, scale: float = 1.0,
+               only_me: bool = True, now: float | None = None) -> list[Pose]:
+    """Up to two of your hands in a frame, as poses with their side. scale = frame width / camera width."""
+    now = time.monotonic() if now is None else now
+    h, w = frame.shape[:2]
+    found = tracker.find_all(frame)
+    if only_me:                                   # not the hands of people next to you
+        found = mine.pick(found, faces, scale, (w, h), now)
+    else:
+        mine.body(faces, scale, (w, h), now)
+    poses = [read_pose(lm, w, h, tracker.handed.get(id(lm))) for lm in found[:2]]
+    return assign_sides(poses, 1 - mine.last_x)
+
+
+def _units(p: Pose) -> tuple[float, float]:
+    """The palm in units of the camera picture's short side (so a move counts the same across and up)."""
+    short = min(p.aspect, 1.0)
+    return p.palm[0] * p.aspect / short, p.palm[1] / short
 
 
 @dataclass
 class Settings:
     """gestures: in config.yaml."""
-    hold_to_open: float = 0.5      # s of open palm to open the menu
-    dwell: float = 1.2             # s of pointing at an item to pick it (0 = only a pinch picks)
-    close_after_pick: bool = True  # False: the menu stays open after an action (step through a list)
-    pointer_hand: str = "right"    # with two hands up, the one that points: right | left (the other clicks / goes back)
-    area: float = 0.7              # share of the camera picture the pointer moves in (smaller = less arm movement)
+    hold_to_open: float = 0.5      # s of open palm to open that hand's menu
+    dwell: float = 1.0             # s of resting on an item to pick it (0 = only a pinch picks)
+    move: float = 0.09             # how far the hand moves to reach an item (share of the camera picture)
     only_me: bool = True           # ignore the hands of other people in the picture (see OwnerHands)
+    swap_hands: bool = False       # right and left come out the wrong way round
+    close_after_pick: dict = field(default_factory=lambda: {"right": True, "left": False})
 
     @classmethod
     def from_cfg(cls, g: dict | None) -> "Settings":
         g = g or {}
         s = cls()
-        for k in ("hold_to_open", "dwell", "area"):
+        for k in ("hold_to_open", "dwell", "move"):
             try:
                 if g.get(k) is not None:
                     setattr(s, k, float(g[k]))
             except (TypeError, ValueError):
                 pass
+        for k in ("only_me", "swap_hands"):
+            if k in g:
+                setattr(s, k, bool(g[k]))
         if "close_after_pick" in g:
-            s.close_after_pick = bool(g["close_after_pick"])
-        if "only_me" in g:
-            s.only_me = bool(g["only_me"])
-        if str(g.get("pointer_hand", "")).lower() in ("left", "right"):
-            s.pointer_hand = str(g["pointer_hand"]).lower()
-        s.area = min(1.0, max(0.3, s.area))
+            s.close_after_pick = {"right": bool(g["close_after_pick"]), "left": bool(g["close_after_pick"])}
+        for side in ("right", "left"):
+            h = g.get(side)
+            if isinstance(h, dict) and "close_after_pick" in h:
+                s.close_after_pick[side] = bool(h["close_after_pick"])
+        s.hold_to_open = min(3.0, max(0.2, s.hold_to_open))
+        s.dwell = 0.0 if s.dwell <= 0 else min(5.0, max(0.4, s.dwell))
+        s.move = min(0.3, max(0.04, s.move))
         return s
+
+
+def trees_from_cfg(g: dict | None, lang: str) -> dict:
+    """{"right": [...], "left": [...]}: each hand's own menu. right: / left: in the config, else items: for
+    both, else the built-in ones."""
+    g = g or {}
+    items = lambda v: [i for i in (v or []) if isinstance(i, dict)]   # noqa: E731
+    common = items(g.get("items"))
+    out = {}
+    for side in ("right", "left"):
+        h = g.get(side)
+        out[side] = (items(h.get("items")) if isinstance(h, dict) else []) or common or default_items(lang, side)
+    return out
 
 
 @dataclass
 class MenuState:
     open: bool = False
-    pointer: tuple[float, float] | None = None   # 0..1 on the screen
-    hover: int | None = None                      # item index, BACK (centre), or None
-    dwell: float = 0.0                            # 0..1 progress of "keep pointing to pick"
-    picked: dict | None = None                    # set for one step when a leaf item is chosen
-    arming: float = 0.0                           # 0..1 while an open palm is held, before the menu opens
-    hand: tuple[float, float] | None = None       # where the (pointing) hand is, 0..1 on the screen
-    other: tuple[float, float] | None = None      # the second hand, if it's up
-    items: list = field(default_factory=list)     # this level: [{icon, label, branch}]
+    side: str = ""                                # whose menu is open: "right" / "left"
+    pointer: tuple[float, float] | None = None   # the cursor, from the ring's centre: 1 = on the ring
+    hover: int | None = None                      # item index, or None
+    dwell: float = 0.0                            # 0..1 progress of "rest on it to pick it"
+    picked: dict | None = None                    # an item to run, for one step
+    arming: float = 0.0                           # 0..1 while an open palm is held, before its menu opens
+    arming_side: str = ""
+    hand: tuple[float, float] | None = None       # the menu's hand (palm), 0..1 on the screen
+    other: tuple[float, float] | None = None      # the other hand, if it's up
+    items: list = field(default_factory=list)     # this level: [{icon, label, branch, slider, back}]
     crumbs: list = field(default_factory=list)    # labels of the branches we're in (empty = top)
-    event: str = ""                               # "open" / "enter" / "back" / "close" / "pick", for one step
+    event: str = ""                               # "open" / "enter" / "back" / "close" / "pick" / "slider", one step
+    slider: dict | None = None                    # {icon, label, value}: moving the hand up / down adjusts it
 
 
 def _view(items: list[dict]) -> list[dict]:
-    return [{"icon": str(i.get("icon", "")), "label": str(i.get("label", "")), "branch": bool(i.get("items"))}
-            for i in items]
+    return [{"icon": str(i.get("icon", "")), "label": str(i.get("label", "")), "branch": bool(i.get("items")),
+             "slider": bool(i.get("slider")), "back": bool(i.get("back"))} for i in items]
 
 
 @dataclass
 class GestureController:
-    """Turns poses (one or two hands) into menu navigation. Pure logic (no camera, no UI), so it can be tested.
+    """Turns hand poses into menu navigation. Pure logic (no camera, no UI), so it can be tested.
 
-    tree: [{icon, label, action} | {icon, label, items: [...]}]
-    hit(x, y, n) -> item index, BACK, or None (x, y = 0..1 on the screen, n = items on this level)
-    """
-    tree: list
-    hit: callable = None
+    Each hand has its own menu (trees = {"right": [...], "left": [...]}). Hold an open palm: that hand's ring
+    opens, centred where the hand is. Move the hand a little toward an item to point at it (direction, not
+    position: a few centimetres are enough); pinch (either hand) or rest on it to pick. Items with sub-items open
+    a new ring; a slider item adjusts with up / down movement until a pinch or a fist. A fist goes one level up
+    (at the top: closes); two fists close.
+
+    tree item: {icon, label, action} | {icon, label, items: [...]} | {icon, label, slider: {up, down, step}}"""
+    trees: dict
     settings: Settings = field(default_factory=Settings)
-    close_after: float = 0.4       # s of a fist to go back / two fists to close
-    settle: float = 0.5            # s after opening / changing level before anything can be picked
-    lost_after: float = 3.0
+    back_label: str = "Back"
+    close_after: float = 0.35      # s of a fist to go back / two fists to close
+    settle: float = 0.45           # s after opening / changing level before anything can be picked
+    lost_after: float = 2.0        # s without the menu's hand: it closes
     state: MenuState = field(default_factory=MenuState)
     path: list = field(default_factory=list)
-    _palm_since: float | None = None
-    _fist_since: float | None = None
-    _fist_used: bool = False
-    _both_since: float | None = None
-    _hover_since: float | None = None
-    _last_seen: float = 0.0
-    _pinch_prev: dict = field(default_factory=dict)
-    _smooth: tuple[float, float] | None = None
+    _hold: dict = field(default_factory=dict)
+    _fired: set = field(default_factory=set)
+    _pinched: dict = field(default_factory=dict)
+    _filter: OneEuro | None = None
+    _anchor: tuple[float, float] | None = None
+    _pos: tuple[float, float] | None = None
+    _seen: float = 0.0
     _level_at: float = 0.0
-    _ptr_raw: tuple[float, float] | None = None
+    _hover_since: float | None = None
+    _need_leave: bool = False
+    _slider_item: dict | None = None
+    _slider_y: float = 0.0
+    _slider_done: int = 0
+
+    def __post_init__(self):
+        if isinstance(self.trees, list):
+            self.trees = {"right": self.trees, "left": self.trees}
 
     # ---- tree
+    @property
+    def tree(self) -> list:
+        return self.trees.get(self.state.side or "right") or []
+
     def level(self) -> list[dict]:
         items = self.tree
         for i in self.path:
             items = items[i].get("items") or []
-        return items
+        return list(items) + ([{"icon": "⬅", "label": self.back_label, "back": True}] if self.path else [])
 
     def _crumbs(self) -> list[str]:
         out, items = [], self.tree
@@ -362,109 +479,162 @@ class GestureController:
     def _sync(self, s: MenuState):
         s.items, s.crumbs = _view(self.level()), self._crumbs()
 
-    def _go(self, now: float, event: str):
+    def _go(self, now: float, event: str, recentre: bool = True):
         s = self.state
-        s.hover, s.dwell, s.event = None, 0.0, event
-        self._hover_since, self._level_at = None, now
+        s.hover, s.dwell, s.event, s.slider = None, 0.0, event, None
+        self._hover_since, self._level_at, self._need_leave = None, now, False
+        if recentre and self._pos is not None:
+            self._anchor = self._pos                 # the new ring starts where the hand is
+        s.pointer = (0.0, 0.0)
         self._sync(s)
 
-    # ---- hands
-    def _split(self, poses: list[Pose]) -> tuple[Pose, Pose | None]:
-        if len(poses) == 1:
-            return poses[0], None
-        a, b = poses[0], poses[1]
-        if self._ptr_raw is not None and self.state.open:       # keep following the hand that was pointing
-            d = lambda p: math.hypot(p.pointer[0] - self._ptr_raw[0], p.pointer[1] - self._ptr_raw[1])   # noqa
-            if abs(d(a) - d(b)) > 0.08:
-                return (a, b) if d(a) < d(b) else (b, a)
-        right_first = a.pointer[0] >= b.pointer[0]               # mirrored picture: your right hand is on the right
-        ptr, other = (a, b) if right_first else (b, a)
-        return (ptr, other) if self.settings.pointer_hand == "right" else (other, ptr)
+    # ---- hand helpers
+    def _held(self, key: str, on: bool, now: float, grace: float = 0.2) -> float | None:
+        """For how long `on` has held (a frame or two of the tracker missing it doesn't reset it)."""
+        since, last = self._hold.get(key, (None, 0.0))
+        if on:
+            if since is None or now - last > grace:
+                since = now
+            self._hold[key] = (since, now)
+            return now - since
+        if since is not None and now - last <= grace:
+            return now - since
+        self._hold.pop(key, None)
+        self._fired.discard(key)
+        return None
 
-    def _edge(self, key: str, on: bool) -> bool:
-        was = self._pinch_prev.get(key, False)
-        self._pinch_prev[key] = on
+    def _pinch_edge(self, key: str, p: Pose | None) -> bool:
+        was = self._pinched.get(key, False)
+        on = p is not None and (p.pinch or (was and p.pinch_d < 0.45))   # let go only when clearly open
+        self._pinched[key] = on
         return on and not was
 
-    def _screen(self, p: tuple[float, float]) -> tuple[float, float]:
-        a = self.settings.area
-        lo_x, lo_y = (1 - a) / 2, max(0.0, (1 - a) / 2 - 0.05)    # a little higher: hands rest low
-        return (min(1.0, max(0.0, (p[0] - lo_x) / a)), min(1.0, max(0.0, (p[1] - lo_y) / a)))
-
+    # ---- one camera frame
     def step(self, poses, now: float | None = None) -> MenuState:
         now = time.monotonic() if now is None else now
         if isinstance(poses, Pose):
             poses = [poses]
-        poses = [p for p in (poses or []) if p is not None]
+        poses = [p for p in (poses or []) if p is not None][:2]
+        flip = {"right": "left", "left": "right"}
+        by: dict[str, Pose] = {}
+        for p in poses:
+            side = flip.get(p.side, p.side) if self.settings.swap_hands else p.side
+            if side not in ("right", "left") or side in by:
+                side = "left" if "right" in by else "right"
+            by[side] = p
         s = self.state
-        s.picked, s.arming, s.event = None, 0.0, ""
-        if not poses:
+        s.picked, s.arming, s.arming_side, s.event = None, 0.0, "", ""
+        if not s.open:
+            return self._closed(by, now)
+        return self._opened(by, now)
+
+    def _closed(self, by: dict, now: float) -> MenuState:
+        s = self.state
+        s.pointer = s.other = None
+        best, best_t = None, -1.0
+        for side in ("right", "left"):
+            p = by.get(side)
+            t = self._held("palm-" + side, p is not None and p.open_palm, now)
+            if t is not None and p is not None and t > best_t:
+                best, best_t = side, t
+        s.hand = by[best].palm if best else None
+        if best is None:
+            return s
+        s.arming, s.arming_side = min(1.0, best_t / self.settings.hold_to_open), best
+        if best_t >= self.settings.hold_to_open:
+            self._open(best, by, now)
+        return self.state
+
+    def _open(self, side: str, by: dict, now: float):
+        p = by[side]
+        self.state = MenuState(open=True, side=side, hand=p.palm)
+        self.path = []
+        self._hold.clear()
+        self._fired.clear()
+        self._pinched = {"me": p.pinch, "other": any(q.pinch for k, q in by.items() if k != side)}
+        self._filter = OneEuro()
+        self._pos = self._filter(_units(p), now)
+        self._seen = now
+        self._go(now, "open")
+
+    def _opened(self, by: dict, now: float) -> MenuState:
+        s = self.state
+        me = by.get(s.side)
+        other = by.get("left" if s.side == "right" else "right")
+        if me is None and other is not None and len(by) == 1:
+            me, other = other, None                  # one hand up: it's the menu's (it may have crossed over)
+        if me is None:
             s.hand = s.other = None
-            self._palm_since = self._fist_since = self._both_since = None
-            self._pinch_prev.clear()
-            if s.open and now - self._last_seen > self.lost_after:
+            self._pinched.clear()
+            if now - self._seen > self.lost_after:
                 self._close("close")
             return self.state
-        self._last_seen = now
-        ptr, other = self._split(poses)
-        self._ptr_raw = ptr.pointer
-        px, py = self._screen(ptr.pointer)
-        if self._smooth is None or not s.open and s.hand is None:
-            self._smooth = (px, py)
-        else:
-            k = 0.45
-            self._smooth = (self._smooth[0] + k * (px - self._smooth[0]), self._smooth[1] + k * (py - self._smooth[1]))
-        s.hand = self._smooth
-        s.other = self._screen(other.pointer) if other is not None else None
+        self._seen = now
+        self._pos = pos = self._filter(_units(me), now)
+        s.hand, s.other = me.palm, (other.palm if other is not None else None)
+        click_me, click_other = self._pinch_edge("me", me), self._pinch_edge("other", other)
+        click = click_me or click_other
 
-        if not s.open:                                       # an open palm (either hand), held, opens the menu
-            for key, p in (("p", ptr), ("o", other)):
-                if p is not None:
-                    self._edge(key, p.pinch)
-            if any(p.open_palm for p in poses):
-                self._palm_since = self._palm_since or now
-                s.arming = min(1.0, (now - self._palm_since) / max(0.05, self.settings.hold_to_open))
-                if now - self._palm_since >= self.settings.hold_to_open:
-                    s.arming, s.open, self.path = 0.0, True, []
-                    self._palm_since, self._fist_since, self._fist_used = None, None, True
-                    self._go(now, "open")
-            else:
-                self._palm_since = None
-            return self.state
-
-        s.pointer = self._smooth
-        settled = now - self._level_at >= self.settle
         # two fists: close everything
-        if other is not None and ptr.fist and other.fist:
-            self._both_since = self._both_since or now
-            if now - self._both_since >= self.close_after:
-                self._close("close")
-                return self.state
-        else:
-            self._both_since = None
-        # a fist (the other hand's, or the only hand's): one level up; at the top it closes
-        back_fist = (other.fist and not ptr.fist) if other is not None else ptr.fist
-        if back_fist:
-            self._fist_since = self._fist_since or now
-            if not self._fist_used and now - self._fist_since >= self.close_after:
-                self._fist_used = True
-                self._back(now)
-                return self.state
-        else:
-            self._fist_since, self._fist_used = None, False
-        # pick: a pinch of either hand (the pointing hand's index finger says what), or keep pointing
-        hover = self.hit(*s.pointer, len(s.items)) if self.hit else None
-        if hover == BACK and not self.path:
-            hover = None                                     # no "back" at the top level
+        both = self._held("both", other is not None and me.fist and other.fist, now)
+        if both is not None and both >= self.close_after:
+            self._close("close")
+            return self.state
+        # a fist (the other hand's, or the menu hand's when it's alone): one level up; at the top it closes
+        back_t = self._held("back", (other.fist and not me.fist) if other is not None else me.fist, now)
+        if back_t is not None:
+            s.dwell = 0.0
+            if back_t >= self.close_after and "back" not in self._fired:
+                self._fired.add("back")
+                self._end_slider(now) if s.slider is not None else self._back(now)
+            return self.state
+
+        move = self.settings.move
+        if s.slider is not None:                     # adjusting: up / down steps
+            dy = self._slider_y - pos[1]
+            unit = move * max(0.1, float((self._slider_item.get("slider") or {}).get("step", 0.3)))
+            want = int(dy / unit + (1e-6 if dy > 0 else -1e-6))
+            sl = self._slider_item.get("slider") or {}
+            if want != self._slider_done:
+                up = want > self._slider_done
+                self._slider_done += 1 if up else -1
+                s.picked = {"label": f"{self._slider_item.get('label', '')} {'+' if up else '−'}",
+                            "action": sl.get("up" if up else "down") or {}, "quiet": True}
+            s.slider["value"] = self._slider_done
+            s.pointer = (0.0, max(-REACH, min(REACH, -dy / move)))
+            if click:
+                self._end_slider(now)
+            return self.state
+
+        ax, ay = self._anchor
+        ox, oy = (pos[0] - ax) / move, (pos[1] - ay) / move
+        r = math.hypot(ox, oy)
+        if r > REACH:                                # past the ring: the centre comes along
+            k = (r - REACH) / r
+            self._anchor = (ax + (pos[0] - ax) * k, ay + (pos[1] - ay) * k)
+            ox, oy, r = ox * REACH / r, oy * REACH / r, REACH
+        n = len(s.items)
+        hover = None
+        if n and r >= (DEAD * 0.8 if s.hover is not None else DEAD):
+            sector = 2 * math.pi / n
+            ang = (math.atan2(oy, ox) + math.pi / 2) % (2 * math.pi)   # 0 = up, clockwise (y points down)
+            hover = int(round(ang / sector)) % n
+            if s.hover is not None and abs((ang - s.hover * sector + math.pi) % (2 * math.pi) - math.pi) < sector * 0.62:
+                hover = s.hover                      # stay on it near the border: no flicker
+        elif r < DEAD * 0.5:                         # resting in the middle: the centre follows slow drift
+            self._anchor = (ax + (pos[0] - ax) * 0.04, ay + (pos[1] - ay) * 0.04)
+        s.pointer = (ox, oy)
         if hover != s.hover:
-            s.hover, self._hover_since = hover, now
-        click = self._edge("p", ptr.pinch) | (self._edge("o", other.pinch) if other is not None else
-                                              self._edge("o", False))
+            s.hover, self._hover_since, self._need_leave = hover, now, False
+        settled = now - self._level_at >= self.settle
         if hover is None or not settled:
             s.dwell = 0.0
             return self.state
         dwell = self.settings.dwell
-        s.dwell = min(1.0, (now - max(self._hover_since or now, self._level_at + self.settle)) / dwell) if dwell > 0 else 0.0
+        if dwell > 0 and not self._need_leave:
+            s.dwell = min(1.0, (now - max(self._hover_since or now, self._level_at + self.settle)) / dwell)
+        else:
+            s.dwell = 0.0
         if click or (dwell > 0 and s.dwell >= 1.0):
             self._choose(hover, now)
         return self.state
@@ -476,35 +646,45 @@ class GestureController:
         else:
             self._close("close")
 
+    def _end_slider(self, now: float):
+        self._slider_item = None
+        if self.settings.close_after_pick.get(self.state.side, True):
+            self._close("close")
+        else:
+            self._go(now, "back")
+
     def _choose(self, index: int, now: float):
-        if index == BACK:
-            self._back(now)
-            return
         level = self.level()
         if not 0 <= index < len(level):
             return
-        item = level[index]
-        if item.get("items"):
+        item, s = level[index], self.state
+        if item.get("back"):
+            self._back(now)
+        elif item.get("items"):
             self.path.append(index)
             self._go(now, "enter")
-            return
-        if self.settings.close_after_pick:
+        elif item.get("slider"):
+            self._go(now, "slider")
+            self._slider_item, self._slider_y, self._slider_done = item, self._pos[1], 0
+            s.slider = {"icon": str(item.get("icon", "")), "label": str(item.get("label", "")), "value": 0}
+        elif self.settings.close_after_pick.get(s.side, True):
             self._close("pick", picked=item)
-        else:
-            self._go(now, "pick")
-            self.state.picked = item
+        else:                                         # stays open: pinch again to repeat, or move away and back
+            s.picked, s.event, s.dwell = item, "pick", 0.0
+            self._need_leave, self._level_at = True, now
 
     def _close(self, event: str, picked: dict | None = None):
         self.state = MenuState(picked=picked, event=event, hand=self.state.hand)
         self.path = []
-        self._fist_since = self._hover_since = self._both_since = None
-        self._palm_since = None
+        self._hold.clear()
+        self._fired.clear()
+        self._slider_item = None
 
 
 # ---------------------------------------------------------------- ring layout (the PC overlay and the phone draw the same)
 PHONE_RING, PHONE_ITEM = 0.34, 0.085     # ring radius / item radius as a share of the screen's short side
-PC_RING, PC_ITEM = 0.30, 0.065
-CENTER = 0.13                            # the "back" circle in the middle
+PC_RING, PC_ITEM = 0.24, 0.06
+CENTER = 0.13                            # the circle in the middle
 
 
 def item_radius(n: int, ring: float, item: float) -> float:
@@ -513,43 +693,44 @@ def item_radius(n: int, ring: float, item: float) -> float:
 
 
 def ring_centers(n: int, aspect: float, ring: float = PHONE_RING) -> list[tuple[float, float]]:
-    """Item centres (0..1 of width / height) on a screen with aspect = width / height. The phone app draws
-    the same layout (app.js ringCenters)."""
+    """Item centres (0..1 of width / height) on a screen with aspect = width / height, item 0 at the top and
+    going clockwise (the same directions GestureController picks by). The phone app draws the same (app.js)."""
     short = min(aspect, 1.0)                       # short side, in units of the height
     rx, ry = ring * short / aspect, ring * short
     return [(0.5 + rx * math.cos(-math.pi / 2 + 2 * math.pi * i / n),
              0.5 + ry * math.sin(-math.pi / 2 + 2 * math.pi * i / n)) for i in range(n)]
 
 
-def ring_hit(x: float, y: float, n: int, aspect: float, ring: float = PHONE_RING, item: float = PHONE_ITEM) -> int | None:
-    short = min(aspect, 1.0)
-    if math.hypot((x - 0.5) * aspect, y - 0.5) < CENTER * short:
-        return BACK
-    best, dist = None, item_radius(n, ring, item) * 1.45 * short   # in units of the height
-    for i, (cx, cy) in enumerate(ring_centers(n, aspect, ring)):
-        d = math.hypot((x - cx) * aspect, y - cy)
-        if d < dist:
-            best, dist = i, d
-    return best
-
-
-# ---------------------------------------------------------------- the menu's default tree
-def default_items(lang: str) -> list[dict]:
+# ---------------------------------------------------------------- the menus' default trees
+def default_items(lang: str, side: str = "right") -> list[dict]:
+    """right hand: Kav and the PC; left hand: media and quick controls (stays open: step through songs)."""
     tr = lang == "tr"
     L = lambda t, e: t if tr else e      # noqa: E731
     keys = lambda *k: {"type": "keys", "keys": list(k)}                                   # noqa: E731
     tool = lambda name, **args: {"type": "tool", "name": name, "args": args}            # noqa: E731
     ask = lambda t, e, screen=False: {"type": "prompt", "prompt": L(t, e), "with_screen": screen}   # noqa: E731
     timer = lambda m: {"icon": "⏲", "label": L(f"{m} dk", f"{m} min"), "action": tool("set_timer", seconds=m * 60, label="")}  # noqa
-    return [
-        {"icon": "🎙", "label": L("Konuş", "Talk"), "action": {"type": "listen"}},
-        {"icon": "🎵", "label": L("Müzik", "Music"), "items": [
+    if side == "left":
+        return [
             {"icon": "⏯", "label": L("Oynat/Durdur", "Play/Pause"), "action": keys("playpause")},
             {"icon": "⏭", "label": L("Sonraki", "Next"), "action": keys("nexttrack")},
+            {"icon": "🔊", "label": L("Ses", "Volume"), "slider": {"up": keys("volumeup"), "down": keys("volumedown"),
+                                                                "step": 0.25}},
+            {"icon": "📜", "label": L("Kaydır", "Scroll"), "slider": {"up": {"type": "scroll", "amount": 3},
+                                                                    "down": {"type": "scroll", "amount": -3},
+                                                                    "step": 0.3}},
+            {"icon": "🔇", "label": L("Sessiz", "Mute"), "action": keys("volumemute")},
+            {"icon": "🗂", "label": L("Sekme", "Tabs"), "slider": {"up": keys("ctrl", "shift", "tab"),
+                                                                "down": keys("ctrl", "tab"), "step": 0.5}},
             {"icon": "⏮", "label": L("Önceki", "Previous"), "action": keys("prevtrack")},
-            {"icon": "🔊", "label": L("Ses +", "Vol +"), "action": tool("pc_control", action="volume_up", level=10)},
-            {"icon": "🔉", "label": L("Ses −", "Vol −"), "action": tool("pc_control", action="volume_down", level=10)},
-            {"icon": "🔇", "label": L("Sessiz", "Mute"), "action": tool("pc_control", action="mute")},
+        ]
+    return [
+        {"icon": "🎙", "label": L("Konuş", "Talk"), "action": {"type": "listen"}},
+        {"icon": "💡", "label": L("Sor", "Ask"), "items": [
+            {"icon": "👁", "label": L("Ekrana bak", "Look"), "action": ask("Ekranıma bak, kısaca ne gördüğünü söyle.",
+                                                                       "Look at my screen and tell me briefly what you see.", True)},
+            {"icon": "⛅", "label": L("Hava", "Weather"), "action": ask("Hava nasıl? Kısaca.", "What's the weather? Briefly.")},
+            {"icon": "📅", "label": L("Bugün", "Today"), "action": ask("Bugün neler var? Kısaca.", "What's on today? Briefly.")},
         ]},
         {"icon": "⏲", "label": L("Zamanlayıcı", "Timer"), "items": [timer(1), timer(5), timer(10), timer(25)]},
         {"icon": "🖥", "label": L("Bilgisayar", "PC"), "items": [
@@ -557,12 +738,6 @@ def default_items(lang: str) -> list[dict]:
             {"icon": "🔀", "label": L("Pencereler", "Windows"), "action": keys("win", "tab")},
             {"icon": "📸", "label": L("Ekran al", "Snip"), "action": keys("win", "shift", "s")},
             {"icon": "🔒", "label": L("Kilitle", "Lock"), "action": tool("pc_control", action="lock")},
-        ]},
-        {"icon": "💡", "label": L("Sor", "Ask"), "items": [
-            {"icon": "👁", "label": L("Ekrana bak", "Look"), "action": ask("Ekranıma bak, kısaca ne gördüğünü söyle.",
-                                                                       "Look at my screen and tell me briefly what you see.", True)},
-            {"icon": "⛅", "label": L("Hava", "Weather"), "action": ask("Hava nasıl? Kısaca.", "What's the weather? Briefly.")},
-            {"icon": "📅", "label": L("Bugün", "Today"), "action": ask("Bugün neler var? Kısaca.", "What's on today? Briefly.")},
         ]},
         {"icon": "✨", "label": L("Yeni sohbet", "New chat"), "action": {"type": "new_conversation"}},
         {"icon": "✋", "label": L("Sus", "Stop"), "action": {"type": "stop"}},

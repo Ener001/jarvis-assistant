@@ -235,12 +235,10 @@ def main():
     bus.video_changed.connect(on_video)
     menu.addAction(video_action)
 
-    # hand menu: open your palm to the webcam, point with the index finger, pinch to pick, fist to close
+    # hand menu: each hand opens its own ring with an open palm; move toward an item, pinch to pick, fist = back
     from .ui.gesture_menu import GestureMenu
     tr = orch.lang.stt_language == "tr"
-    gesture_menu = GestureMenu("Göster ve tut ya da parmaklarını birleştir\nyumruk = geri · iki yumruk = kapat" if tr else
-                               "Point and hold, or pinch\nfist = back · two fists = close",
-                               "Geri" if tr else "Back")
+    gesture_menu = GestureMenu(tr)
     _geo = QGuiApplication.primaryScreen().geometry()
     orch.gesture_aspect = _geo.width() / max(1, _geo.height())
     bus.gesture_state.connect(gesture_menu.show_state)
@@ -265,6 +263,8 @@ def main():
         window._phone_dialog = dlg   # keep a reference while it's open
 
     menu.addAction(QAction("Connect phone…", menu, triggered=connect_phone))
+    if "--connect-phone" in sys.argv:              # python -m jarvis --connect-phone: open it right after starting
+        QTimer.singleShot(2500, connect_phone)
 
     def connect_browser():
         from PySide6.QtWidgets import QApplication, QMessageBox
@@ -325,7 +325,7 @@ def main():
     def restart():
         """Start a fresh Jarvis (after this one has exited and freed the single-instance lock), then quit."""
         import subprocess
-        args = list(sys.argv)
+        args = [a for a in sys.argv if a != "--connect-phone"]
         if args and args[0].endswith("__main__.py"):
             args = ["-m", "jarvis"] + args[1:]
         relaunch = "import time, subprocess, sys; time.sleep(4); subprocess.Popen(sys.argv[1:])"

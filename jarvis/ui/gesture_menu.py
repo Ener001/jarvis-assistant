@@ -1,15 +1,18 @@
-"""The hand menu: a ring of options drawn over the whole screen, picked with the hands in front of the webcam.
-A tree: items with sub-items open their own ring; the centre of the ring goes back up. Open palm opens it, the
-index finger points, a pinch (either hand) or holding still picks, a fist goes back, two fists close.
-The window never takes mouse clicks or focus: everything under it keeps working."""
+"""The hand menu: a ring of options drawn over the whole screen, driven by your hands in front of the webcam.
+Each hand has its own menu (the right hand's in the theme colour, the left hand's in amber). Hold an open palm to
+open it; move the hand a little toward an item to point at it; pinch (either hand) or rest on it to pick. Items
+with sub-items open their own ring, a slider item (volume, scroll…) follows the hand up and down, a fist goes
+back, two fists close. The window never takes mouse clicks or focus: everything under it keeps working."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 from .. import hands
 from .hud import THEMES
+
+LEFT_COLOUR = QColor(245, 165, 36)
 
 
 def _round_pen(color, width):
@@ -19,14 +22,18 @@ def _round_pen(color, width):
 
 
 class GestureMenu(QWidget):
-    def __init__(self, hint: str, back: str = "Back"):
+    def __init__(self, tr: bool = False):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
                          Qt.WindowType.Tool | Qt.WindowType.WindowTransparentForInput |
                          Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.hint, self.back = hint, back
+        L = lambda t, e: t if tr else e     # noqa: E731
+        self.text = {"right": L("Sağ el", "Right hand"), "left": L("Sol el", "Left hand"),
+                     "hint": L("elini kaydır → seç\nçimdikle ya da bekle\nyumruk = geri",
+                               "move your hand → point\npinch or rest to pick\nfist = back"),
+                     "slider": L("elini yukarı / aşağı\nçimdik = tamam", "move your hand up / down\npinch = done")}
         self.accent, self.glass = THEMES["jarvis"]
         self.state = None
         self._fade = 0.0                       # 0..1 open / level-change animation
@@ -41,7 +48,7 @@ class GestureMenu(QWidget):
     def show_state(self, st):
         self.state = st
         visible = st is not None and (st.open or st.arming > 0)
-        if st is not None and st.event in ("open", "enter", "back"):
+        if st is not None and st.event in ("open", "enter", "back", "slider"):
             self._fade = 0.0                    # each new ring grows in
         if visible and not self.isVisible():
             self._fade = 0.0
@@ -57,6 +64,9 @@ class GestureMenu(QWidget):
             self._fade = min(1.0, self._fade + 0.12)
             self.update()
 
+    def _colour(self, side: str) -> QColor:
+        return LEFT_COLOUR if side == "left" else self.accent
+
     # ---- drawing
     def paintEvent(self, _):
         st = self.state
@@ -66,88 +76,148 @@ class GestureMenu(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
         short = min(w, h)
-        acc = self.accent
-        a = lambda c, alpha: QColor(c.red(), c.green(), c.blue(), int(alpha))   # noqa: E731
+        a = lambda c, alpha: QColor(c.red(), c.green(), c.blue(), max(0, min(255, int(alpha))))   # noqa: E731
         if not st.open:                       # palm held: a ring filling up where the hand is
             if st.arming > 0 and st.hand:
+                acc = self._colour(st.arming_side)
                 c = QPointF(st.hand[0] * w, st.hand[1] * h)
                 p.setPen(QPen(a(acc, 70), 6))
                 p.drawEllipse(c, 34, 34)
                 p.setPen(_round_pen(acc, 6))
                 p.drawArc(QRectF(c.x() - 34, c.y() - 34, 68, 68), 90 * 16, int(-360 * 16 * st.arming))
+                p.setPen(QColor(255, 255, 255, 230))
+                p.setFont(QFont("Segoe UI Semibold", 11))
+                p.drawText(QRectF(c.x() - 80, c.y() + 40, 160, 24), Qt.AlignmentFlag.AlignCenter,
+                           self.text.get(st.arming_side, ""))
+            p.end()
             return
+        acc = self._colour(st.side)
         f = self._fade
-        p.fillRect(self.rect(), QColor(0, 0, 0, int(80 * f)))
+        p.fillRect(self.rect(), QColor(0, 0, 0, int(90 * f)))
         cx, cy = w / 2, h / 2
-        # centre: where you are, and "back" when inside a branch
+        ring = hands.PC_RING * short
         cr = hands.CENTER * short
-        back_hover = st.hover == hands.BACK
-        g = QRadialGradient(QPointF(cx, cy), cr * 1.3)
-        g.setColorAt(0, a(acc, 150) if back_hover else a(self.glass, 225 * f))
+        if st.slider is not None:
+            self._slider(p, st, acc, f, cx, cy, ring, a)
+            p.end()
+            return
+        n = len(st.items)
+        # the band the items sit on, and the hovered item's slice of it
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(a(acc, 40 * f), ring * 0.55))
+        p.drawEllipse(QPointF(cx, cy), ring, ring)
+        if st.hover is not None and n:
+            span = 360.0 / n
+            mid = 90 - st.hover * span            # Qt: degrees counter-clockwise from 3 o'clock
+            path = QPainterPath()
+            outer, inner = ring * 1.32, cr * 1.05
+            path.arcMoveTo(QRectF(cx - outer, cy - outer, 2 * outer, 2 * outer), mid - span / 2)
+            path.arcTo(QRectF(cx - outer, cy - outer, 2 * outer, 2 * outer), mid - span / 2, span)
+            path.arcTo(QRectF(cx - inner, cy - inner, 2 * inner, 2 * inner), mid + span / 2, -span)
+            path.closeSubpath()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(a(acc, 60 + 60 * st.dwell))
+            p.drawPath(path)
+        # centre: whose menu, where you are, what to do
+        g = QRadialGradient(QPointF(cx, cy), cr * 1.25)
+        g.setColorAt(0, a(self.glass, 235 * f))
         g.setColorAt(1, QColor(0, 0, 0, 0))
         p.setBrush(g)
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(cx, cy), cr * 1.3, cr * 1.3)
-        if st.crumbs:
-            p.setPen(QPen(a(acc, 200 * f), 1.5))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(QPointF(cx, cy), cr, cr)
-            if back_hover and st.dwell > 0:
-                p.setPen(_round_pen(QColor(255, 255, 255, 230), 5))
-                p.drawArc(QRectF(cx - cr - 6, cy - cr - 6, 2 * cr + 12, 2 * cr + 12), 90 * 16, int(-360 * 16 * st.dwell))
-            p.setPen(QColor(255, 255, 255, int(240 * f)))
-            p.setFont(QFont("Segoe UI Semibold", 13))
-            p.drawText(QRectF(cx - cr, cy - cr * 0.55, 2 * cr, cr * 0.5), Qt.AlignmentFlag.AlignCenter, "⬅ " + self.back)
-            p.setPen(QColor(148, 163, 184, int(230 * f)))
-            p.setFont(QFont("Segoe UI", 10))
-            p.drawText(QRectF(cx - cr * 1.2, cy, 2.4 * cr, cr * 0.6), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                       " › ".join(st.crumbs))
-        else:
-            p.setPen(QColor(226, 232, 240, int(200 * f)))
-            p.setFont(QFont("Segoe UI", 10))
-            p.drawText(QRectF(cx - cr * 1.3, cy - cr, 2.6 * cr, 2 * cr),
-                       Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.hint)
-        # the ring of items
-        n = len(st.items)
+        p.drawEllipse(QPointF(cx, cy), cr * 1.25, cr * 1.25)
+        p.setPen(QPen(a(acc, 200 * f), 1.5))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), cr, cr)
+        title = self.text.get(st.side, "") + ("  ›  " + " › ".join(st.crumbs) if st.crumbs else "")
+        p.setPen(a(acc, 255 * f))
+        p.setFont(QFont("Segoe UI Semibold", 12))
+        p.drawText(QRectF(cx - cr * 1.1, cy - cr * 0.72, 2.2 * cr, cr * 0.5),
+                   Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, title)
+        p.setPen(QColor(226, 232, 240, int(210 * f)))
+        p.setFont(QFont("Segoe UI", 9))
+        p.drawText(QRectF(cx - cr * 0.95, cy - cr * 0.22, 1.9 * cr, cr * 0.95),
+                   Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.text["hint"])
+        # the items
         ir = hands.item_radius(n, hands.PC_RING, hands.PC_ITEM) * short
         grow = 0.6 + 0.4 * f
         for i, ((x, y), item) in enumerate(zip(hands.ring_centers(n, w / h, hands.PC_RING), st.items)):
             c = QPointF(cx + (x * w - cx) * grow, cy + (y * h - cy) * grow)
             hover = st.hover == i
-            r = ir * (1.14 if hover else 1.0)
-            p.setBrush(a(acc, 150) if hover else a(self.glass, 220 * f))
-            p.setPen(QPen(a(acc, 230 * f), 2.5 if hover else 1.5))
+            r = ir * (1.16 if hover else 1.0)
+            back = item.get("back")
+            p.setBrush(a(acc, 170) if hover else a(self.glass, (170 if back else 225) * f))
+            p.setPen(QPen(a(acc, 230 * f), 2.5 if hover else 1.5, Qt.PenStyle.DashLine if back else Qt.PenStyle.SolidLine))
             p.drawEllipse(c, r, r)
-            if item.get("branch"):             # has a sub-ring: a small outer arc
-                p.setPen(QPen(a(acc, 200 * f), 2))
+            if item.get("branch") or item.get("slider"):   # opens something: a small outer ring
+                p.setPen(QPen(a(acc, 200 * f), 2, Qt.PenStyle.DotLine if item.get("slider") else Qt.PenStyle.SolidLine))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(c, r + 5, r + 5)
-            if hover and st.dwell > 0:          # keep pointing to pick: the ring fills
-                p.setPen(_round_pen(QColor(255, 255, 255, 230), 5))
+            if hover and st.dwell > 0:          # resting on it: the ring fills, then it's picked
+                p.setPen(_round_pen(QColor(255, 255, 255, 235), 5))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawArc(QRectF(c.x() - r - 9, c.y() - r - 9, 2 * r + 18, 2 * r + 18), 90 * 16, int(-360 * 16 * st.dwell))
             p.setPen(QColor(255, 255, 255, int(255 * f)))
-            p.setFont(QFont("Segoe UI Emoji", max(10, int(r * 0.36))))
-            p.drawText(QRectF(c.x() - r, c.y() - r * 0.75, 2 * r, r * 0.95), Qt.AlignmentFlag.AlignCenter,
+            p.setFont(QFont("Segoe UI Emoji", max(10, int(r * 0.38))))
+            p.drawText(QRectF(c.x() - r, c.y() - r * 0.78, 2 * r, r * 0.98), Qt.AlignmentFlag.AlignCenter,
                        item.get("icon") or "•")
-            p.setFont(QFont("Segoe UI Semibold", max(8, int(r * 0.17))))
-            label = item.get("label", "") + (" ›" if item.get("branch") else "")
-            p.drawText(QRectF(c.x() - r - 12, c.y() + r * 0.15, 2 * r + 24, r * 0.7), Qt.AlignmentFlag.AlignCenter, label)
-        # the second hand (clicks / goes back)
-        if st.other:
-            c = QPointF(st.other[0] * w, st.other[1] * h)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(255, 255, 255, 140), 2, Qt.PenStyle.DashLine))
-            p.drawEllipse(c, 16, 16)
-        # the pointer
+            p.setFont(QFont("Segoe UI Semibold", max(8, int(r * 0.19))))
+            label = item.get("label", "") + (" ›" if item.get("branch") else " ↕" if item.get("slider") else "")
+            p.drawText(QRectF(c.x() - r - 14, c.y() + r * 0.18, 2 * r + 28, r * 0.7), Qt.AlignmentFlag.AlignCenter, label)
+        self._others(p, st, w, h)
+        # the cursor: where your hand points, from the centre
         if st.pointer:
-            c = QPointF(st.pointer[0] * w, st.pointer[1] * h)
-            glow = QRadialGradient(c, 26)
-            glow.setColorAt(0, a(acc, 200))
+            ox, oy = st.pointer
+            c = QPointF(cx + ox * ring, cy + oy * ring)
+            p.setPen(QPen(a(acc, 90), 2))
+            p.drawLine(QPointF(cx, cy), c)
+            glow = QRadialGradient(c, 24)
+            glow.setColorAt(0, a(acc, 220))
             glow.setColorAt(1, a(acc, 0))
             p.setBrush(glow)
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(c, 26, 26)
+            p.drawEllipse(c, 24, 24)
             p.setBrush(QColor(255, 255, 255))
             p.drawEllipse(c, 6, 6)
         p.end()
+
+    def _others(self, p, st, w, h):
+        if st.other:                           # the other hand: pinch = pick, fist = back
+            c = QPointF(st.other[0] * w, st.other[1] * h)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(255, 255, 255, 150), 2, Qt.PenStyle.DashLine))
+            p.drawEllipse(c, 16, 16)
+
+    def _slider(self, p, st, acc, f, cx, cy, ring, a):
+        """Adjusting (volume, scroll…): a track; the knob follows the hand; each notch is one step."""
+        sl = st.slider
+        top, bottom = cy - ring * hands.REACH, cy + ring * hands.REACH
+        p.setPen(_round_pen(a(acc, 90 * f), 14))
+        p.drawLine(QPointF(cx, top), QPointF(cx, bottom))
+        ky = cy + (st.pointer[1] if st.pointer else 0.0) * ring
+        p.setPen(_round_pen(a(acc, 230 * f), 14))
+        p.drawLine(QPointF(cx, cy), QPointF(cx, ky))
+        p.setPen(QPen(QColor(255, 255, 255, int(160 * f)), 2))
+        p.drawLine(QPointF(cx - 22, cy), QPointF(cx + 22, cy))
+        p.setBrush(QColor(255, 255, 255))
+        p.setPen(QPen(a(acc, 255), 3))
+        p.drawEllipse(QPointF(cx, ky), 15, 15)
+        v = int(sl.get("value", 0))
+        box = QRectF(cx + 40, cy - 70, 320, 140)
+        p.setPen(QColor(255, 255, 255, int(255 * f)))
+        p.setFont(QFont("Segoe UI Emoji", 30))
+        p.drawText(QRectF(box.x(), box.y(), 60, 60), Qt.AlignmentFlag.AlignCenter, sl.get("icon") or "•")
+        p.setFont(QFont("Segoe UI Semibold", 18))
+        p.drawText(QRectF(box.x() + 66, box.y(), 250, 60), Qt.AlignmentFlag.AlignVCenter,
+                   f"{sl.get('label', '')}  {'+' if v > 0 else ''}{v if v else ''}")
+        p.setPen(QColor(226, 232, 240, int(210 * f)))
+        p.setFont(QFont("Segoe UI", 11))
+        p.drawText(QRectF(box.x(), box.y() + 64, 320, 60), Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
+                   self.text["slider"])
+        for k in range(1, 4):                  # up / down arrows past the ends of the track
+            alpha = 200 * f * (1 - k / 4)
+            p.setPen(_round_pen(a(acc, alpha), 3))
+            for sgn in (-1, 1):
+                y0 = cy + sgn * (ring * hands.REACH + 18 + k * 12)
+                p.drawLine(QPointF(cx - 10, y0 - sgn * 6), QPointF(cx, y0))
+                p.drawLine(QPointF(cx + 10, y0 - sgn * 6), QPointF(cx, y0))
+        self._others(p, st, self.width(), self.height())

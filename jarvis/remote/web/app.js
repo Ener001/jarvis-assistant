@@ -167,7 +167,7 @@ function onEvent(ev) {
     case "gesture_items": gItems = ev.items || []; break;
     case "gesture":
       gState = (ev.open || ev.arming > 0) ? ev : null;
-      if (["open", "enter", "back"].includes(ev.event)) growRing(); else drawRing();
+      if (["open", "enter", "back", "slider"].includes(ev.event)) growRing(); else drawRing();
       if (ev.picked) toast(`✋ ${ev.picked}`);
       break;
     case "video": if (!ev.on && camVideo) setCamera(false, camHands); break;
@@ -417,7 +417,8 @@ window.addEventListener("pagehide", () => { if (inCall) send({ type: "call_end" 
 
 // ---------------------------------------------------------------- the phone's camera: video call + hand menu
 // Kav sees you through this camera (the PC gets small JPEG frames); the hand menu runs on the PC on the same
-// frames, and the ring is drawn here. Open palm = menu, point = pointer, pinch / hold = pick, fist = close.
+// frames, and the ring is drawn here. Each hand has its own menu: open palm = open it, move = point,
+// pinch / rest = pick, fist = back.
 let camStream = null, camVideo = false, camHands = false, camTimer = null, gItems = [], gState = null;
 const grab = document.createElement("canvas");
 function sendCamState() { send({ type: "phone_cam", video: camVideo, hands: camHands, aspect: innerWidth / innerHeight }); }
@@ -458,14 +459,15 @@ function sendFrame() {
   const url = grab.toDataURL("image/jpeg", camVideo ? 0.8 : 0.6);
   send({ type: "frame", jpg: url.slice(url.indexOf(",") + 1) });
 }
-const RING = 0.34, ITEM = 0.085, CENTER = 0.13;   // same as jarvis/hands.py (PHONE_RING, PHONE_ITEM, CENTER)
-function ringCenters(n, W, H) {                  // same layout as jarvis/hands.py ring_centers
+const RING = 0.34, ITEM = 0.085, CENTER = 0.13, REACH = 1.4;   // same as jarvis/hands.py (PHONE_RING, PHONE_ITEM, CENTER, REACH)
+function ringCenters(n, W, H) {                  // same layout as jarvis/hands.py ring_centers: item 0 on top, clockwise
   const r = RING * Math.min(W, H);
   return Array.from({ length: n }, (_, i) => {
     const a = -Math.PI / 2 + 2 * Math.PI * i / n;
     return [W / 2 + r * Math.cos(a), H / 2 + r * Math.sin(a)];
   });
 }
+const SIDE = { right: ["Right hand", "35,213,255"], left: ["Left hand", "245,165,36"] };
 let ringFade = 1, ringAnim = 0;
 function drawRing() {
   const c = $("ring"), dpr = window.devicePixelRatio || 1, W = innerWidth, H = innerHeight;
@@ -474,62 +476,83 @@ function drawRing() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const st = gState;
   if (!st) return;
+  const font = (px, bold) => `${bold ? "600 " : ""}${px}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+  g.textAlign = "center"; g.textBaseline = "middle";
   if (!st.open) {                                // palm held: a ring fills where the hand is
     if (st.hand) {
-      const x = st.hand[0] * W, y = st.hand[1] * H;
+      const [name, rgb] = SIDE[st.arming_side] || SIDE.right, x = st.hand[0] * W, y = st.hand[1] * H;
       g.lineWidth = 5; g.lineCap = "round";
-      g.strokeStyle = "rgba(35,213,255,.3)"; g.beginPath(); g.arc(x, y, 30, 0, 2 * Math.PI); g.stroke();
-      g.strokeStyle = "#23d5ff"; g.beginPath(); g.arc(x, y, 30, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.arming); g.stroke();
+      g.strokeStyle = `rgba(${rgb},.3)`; g.beginPath(); g.arc(x, y, 30, 0, 2 * Math.PI); g.stroke();
+      g.strokeStyle = `rgb(${rgb})`; g.beginPath(); g.arc(x, y, 30, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.arming); g.stroke();
+      g.fillStyle = "#fff"; g.font = font(12, true); g.fillText(name, x, y + 46);
     }
     return;
   }
-  const f = ringFade, S = Math.min(W, H), items = st.items || [], crumbs = st.crumbs || [];
+  const [name, rgb] = SIDE[st.side] || SIDE.right, col = (al) => `rgba(${rgb},${al})`;
+  const f = ringFade, S = Math.min(W, H), items = st.items || [], crumbs = st.crumbs || [], R0 = RING * S;
+  const cx = W / 2, cy = H / 2;
   g.fillStyle = `rgba(0,0,0,${0.45 * f})`; g.fillRect(0, 0, W, H);
-  g.textAlign = "center"; g.textBaseline = "middle";
-  // centre: where you are, "back" inside a branch
-  const cr = CENTER * S, backHover = st.hover === -1;
-  g.beginPath(); g.arc(W / 2, H / 2, cr, 0, 2 * Math.PI);
-  g.fillStyle = backHover ? "rgba(35,213,255,.6)" : "rgba(10,15,27,.85)"; g.fill();
-  if (crumbs.length) {
-    g.lineWidth = 1.5; g.strokeStyle = "#23d5ff"; g.stroke();
-    if (backHover && st.dwell > 0) {
-      g.beginPath(); g.arc(W / 2, H / 2, cr + 5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.dwell);
-      g.lineWidth = 4; g.lineCap = "round"; g.strokeStyle = "#fff"; g.stroke();
-    }
-    g.fillStyle = "#fff"; g.font = "600 14px -apple-system, Roboto, sans-serif"; g.fillText("⬅ Back", W / 2, H / 2 - 8);
-    g.fillStyle = "#94a3b8"; g.font = "11px -apple-system, Roboto, sans-serif";
-    g.fillText(crumbs.join(" › ").slice(0, 26), W / 2, H / 2 + 11);
-  } else {
-    g.fillStyle = "rgba(230,237,247,.75)"; g.font = "11px -apple-system, Roboto, sans-serif";
-    g.fillText("point + hold, or pinch", W / 2, H / 2 - 14); g.fillText("fist = back", W / 2, H / 2);
-    g.fillText("two fists = close", W / 2, H / 2 + 14);
+  const other = () => {                          // the other hand: pinch = pick, fist = back
+    if (!st.other) return;
+    g.setLineDash([4, 4]); g.lineWidth = 2; g.strokeStyle = "rgba(255,255,255,.55)";
+    g.beginPath(); g.arc(st.other[0] * W, st.other[1] * H, 14, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]);
+  };
+  if (st.slider) {                               // adjusting (volume, scroll…): the knob follows the hand
+    const top = cy - R0 * REACH, bottom = cy + R0 * REACH, ky = cy + ((st.pointer || [0, 0])[1]) * R0;
+    g.lineCap = "round"; g.lineWidth = 12;
+    g.strokeStyle = col(0.3); g.beginPath(); g.moveTo(cx, top); g.lineTo(cx, bottom); g.stroke();
+    g.strokeStyle = col(0.9); g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx, ky); g.stroke();
+    g.fillStyle = "#fff"; g.beginPath(); g.arc(cx, ky, 13, 0, 2 * Math.PI); g.fill();
+    const v = st.slider.value || 0;
+    g.font = "34px sans-serif"; g.fillText(st.slider.icon || "•", cx, top - 58);
+    g.font = font(17, true); g.fillText(`${st.slider.label || ""} ${v > 0 ? "+" : ""}${v || ""}`, cx, top - 24);
+    g.fillStyle = "rgba(230,237,247,.8)"; g.font = font(12);
+    g.fillText("move your hand up / down · pinch = done", cx, bottom + 26);
+    other();
+    return;
   }
-  const R = Math.min(ITEM, RING * Math.sin(Math.PI / Math.max(items.length, 2)) * 0.92) * S, grow = 0.6 + 0.4 * f;
-  ringCenters(items.length, W, H).forEach(([x0, y0], i) => {
-    const x = W / 2 + (x0 - W / 2) * grow, y = H / 2 + (y0 - H / 2) * grow;
-    const hov = st.hover === i, r = R * (hov ? 1.12 : 1), it = items[i];
+  const n = items.length;
+  g.lineWidth = R0 * 0.5; g.strokeStyle = col(0.12 * f);
+  g.beginPath(); g.arc(cx, cy, R0, 0, 2 * Math.PI); g.stroke();
+  if (st.hover != null && n) {                   // the hovered item's slice
+    const span = 2 * Math.PI / n, mid = -Math.PI / 2 + st.hover * span, cr = CENTER * S * 1.05, out = R0 * 1.32;
+    g.beginPath(); g.arc(cx, cy, out, mid - span / 2, mid + span / 2); g.arc(cx, cy, cr, mid + span / 2, mid - span / 2, true);
+    g.closePath(); g.fillStyle = col(0.22 + 0.25 * (st.dwell || 0)); g.fill();
+  }
+  const cr = CENTER * S;
+  g.beginPath(); g.arc(cx, cy, cr, 0, 2 * Math.PI); g.fillStyle = "rgba(10,15,27,.88)"; g.fill();
+  g.lineWidth = 1.5; g.strokeStyle = col(1); g.stroke();
+  g.fillStyle = col(1); g.font = font(13, true);
+  g.fillText(crumbs.length ? crumbs.join(" › ").slice(0, 22) : name, cx, cy - 20);
+  g.fillStyle = "rgba(230,237,247,.75)"; g.font = font(10);
+  g.fillText("move → point", cx, cy - 2); g.fillText("pinch / rest = pick", cx, cy + 12); g.fillText("fist = back", cx, cy + 26);
+  const R = Math.min(ITEM, RING * Math.sin(Math.PI / Math.max(n, 2)) * 0.92) * S, grow = 0.6 + 0.4 * f;
+  ringCenters(n, W, H).forEach(([x0, y0], i) => {
+    const x = cx + (x0 - cx) * grow, y = cy + (y0 - cy) * grow;
+    const hov = st.hover === i, r = R * (hov ? 1.14 : 1), it = items[i];
     g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI);
-    g.fillStyle = hov ? "rgba(35,213,255,.7)" : "rgba(10,15,27,.9)"; g.fill();
-    g.lineWidth = hov ? 2.5 : 1.5; g.strokeStyle = "#23d5ff"; g.stroke();
-    if (it.branch) { g.beginPath(); g.arc(x, y, r + 4, 0, 2 * Math.PI); g.lineWidth = 1.5; g.stroke(); }
+    g.fillStyle = hov ? col(0.7) : "rgba(10,15,27,.9)"; g.fill();
+    if (it.back) g.setLineDash([4, 3]);
+    g.lineWidth = hov ? 2.5 : 1.5; g.strokeStyle = col(1); g.stroke(); g.setLineDash([]);
+    if (it.branch || it.slider) {
+      if (it.slider) g.setLineDash([2, 3]);
+      g.beginPath(); g.arc(x, y, r + 4, 0, 2 * Math.PI); g.lineWidth = 1.5; g.stroke(); g.setLineDash([]);
+    }
     if (hov && st.dwell > 0) {
       g.beginPath(); g.arc(x, y, r + 8, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * st.dwell);
       g.lineWidth = 4; g.lineCap = "round"; g.strokeStyle = "#fff"; g.stroke();
     }
     g.fillStyle = "#fff";
     g.font = `${Math.round(r * 0.6)}px sans-serif`; g.fillText(it.icon || "•", x, y - r * 0.2);
-    g.font = `600 ${Math.max(9, Math.round(r * 0.26))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-    g.fillText((it.label || "") + (it.branch ? " ›" : ""), x, y + r * 0.45);
+    g.font = font(Math.max(9, Math.round(r * 0.26)), true);
+    g.fillText((it.label || "") + (it.branch ? " ›" : it.slider ? " ↕" : ""), x, y + r * 0.45);
   });
-  if (st.other) {                                // the second hand: pinch = pick, fist = back
-    const x = st.other[0] * W, y = st.other[1] * H;
-    g.setLineDash([4, 4]); g.lineWidth = 2; g.strokeStyle = "rgba(255,255,255,.55)";
-    g.beginPath(); g.arc(x, y, 14, 0, 2 * Math.PI); g.stroke(); g.setLineDash([]);
-  }
-  if (st.pointer) {
-    const x = st.pointer[0] * W, y = st.pointer[1] * H;
+  other();
+  if (st.pointer) {                              // the cursor: where your hand points, from the centre
+    const x = cx + st.pointer[0] * R0, y = cy + st.pointer[1] * R0;
+    g.strokeStyle = col(0.35); g.lineWidth = 2; g.beginPath(); g.moveTo(cx, cy); g.lineTo(x, y); g.stroke();
     const gr = g.createRadialGradient(x, y, 0, x, y, 22);
-    gr.addColorStop(0, "rgba(35,213,255,.85)"); gr.addColorStop(1, "rgba(35,213,255,0)");
+    gr.addColorStop(0, col(0.85)); gr.addColorStop(1, col(0));
     g.fillStyle = gr; g.beginPath(); g.arc(x, y, 22, 0, 2 * Math.PI); g.fill();
     g.fillStyle = "#fff"; g.beginPath(); g.arc(x, y, 5, 0, 2 * Math.PI); g.fill();
   }
