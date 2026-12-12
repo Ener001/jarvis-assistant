@@ -154,6 +154,25 @@ function ringPhone() {
   document.addEventListener("pointerdown", stop, true);
   toast("Kav is ringing your phone — tap to stop", 8000);
 }
+// a location reminder: two chimes, a buzz, a long toast and a system notification if allowed
+function remindPhone(text) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [[880, 0], [1175, 0.22]].forEach(([f, t]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = f; g.gain.setValueAtTime(0.5, ctx.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.4);
+      o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.45);
+    });
+    setTimeout(() => ctx.close(), 1500);
+  } catch (e) {}
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 400]);
+  toast(`📍 ${text}`, 12000);
+  try {
+    if ("Notification" in window && Notification.permission === "granted")
+      new Notification("Kav", { body: text });     // desktop browsers; phones without a service worker skip it
+  } catch (e) {}
+}
 function locateNow() {
   if (!("geolocation" in navigator)) return;
   navigator.geolocation.getCurrentPosition((p) => sendLocation(p, true), () => {},
@@ -180,15 +199,17 @@ function onEvent(ev) {
     case "confirm_request": $("confirmText").textContent = ev.text; $("confirm").style.display = "block"; break;
     case "confirm_done": $("confirm").style.display = "none"; break;
     case "notify": toast(`${ev.title}: ${ev.text}`, 4000); break;
+    case "reminder": remindPhone(ev.text); break;
     case "stop_audio": stopPlayback(); break;
     case "security_alert": {
       toast(`🚨 ${ev.text}`, 8000);
       if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
       const box = document.createElement("div");
       box.className = "alert";
-      const img = document.createElement("img"); img.src = ev.image; img.alt = "security photo";
       const cap = document.createElement("div"); cap.textContent = `🚨 ${ev.text}`;
-      box.append(cap, img); $("log").prepend(box); $("log").scrollTop = 0;
+      box.append(cap);
+      if (ev.image) { const img = document.createElement("img"); img.src = ev.image; img.alt = "security photo"; box.append(img); }
+      $("log").prepend(box); $("log").scrollTop = 0;
       break;
     }
     case "wa_call":
@@ -525,7 +546,12 @@ function drawRing() {
   g.fillStyle = col(1); g.font = font(13, true);
   g.fillText(crumbs.length ? crumbs.join(" › ").slice(0, 22) : name, cx, cy - 20);
   g.fillStyle = "rgba(230,237,247,.75)"; g.font = font(10);
-  g.fillText("move → point", cx, cy - 2); g.fillText("pinch / rest = pick", cx, cy + 12); g.fillText("fist = back", cx, cy + 26);
+  if (st.now && !crumbs.length) {                // the media menu shows what's playing
+    const t = st.now.split(" – ");
+    g.fillText(t[0].slice(0, 24), cx, cy + 2); if (t[1]) g.fillText(t[1].slice(0, 24), cx, cy + 18);
+  } else {
+    g.fillText("move → point", cx, cy - 2); g.fillText("pinch / rest = pick", cx, cy + 12); g.fillText("fist = back", cx, cy + 26);
+  }
   const R = Math.min(ITEM, RING * Math.sin(Math.PI / Math.max(n, 2)) * 0.92) * S, grow = 0.6 + 0.4 * f;
   ringCenters(n, W, H).forEach(([x0, y0], i) => {
     const x = cx + (x0 - cx) * grow, y = cy + (y0 - cy) * grow;

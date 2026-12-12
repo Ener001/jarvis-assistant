@@ -25,10 +25,12 @@ class OpenWakeWordDetector:
         self.model = Model(wakeword_models=models, inference_framework="onnx")
         self.threshold = threshold
         self._cooldown_until = 0.0
+        self.last_score = 0.0
         log.info("Wake word models loaded: %s", list(self.model.models.keys()))
 
     def process(self, frame: np.ndarray) -> bool:
         scores = self.model.predict(frame)
+        self.last_score = max(scores.values(), default=0.0)
         if time.monotonic() < self._cooldown_until:
             return False
         if max(scores.values(), default=0.0) >= self.threshold:

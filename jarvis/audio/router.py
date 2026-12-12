@@ -149,6 +149,7 @@ class AudioRouter:
         self._history = collections.deque(maxlen=25)   # last 2 s, for checking who said the wake word
         self._burst: list[np.ndarray] = []
         self._burst_quiet = 0
+        self._near_miss = 0.0
         self._noise = 300.0
         self._stream = None
         self._thread = None
@@ -286,6 +287,15 @@ class AudioRouter:
                             self.on_wake()
                         return
                     log.info("wake word from another voice ignored")
+                else:
+                    # almost "Hey Jarvis" (accents score lower): let Whisper listen to the last 2 s too
+                    sc = float(getattr(self.wake_detector, "last_score", 0.0))
+                    thr = float(getattr(self.wake_detector, "threshold", 0.5))
+                    now = time.monotonic()
+                    if sc >= 0.4 * thr and self.on_burst is not None and now - self._near_miss > 2.0:
+                        self._near_miss = now
+                        log.info("wake word near miss (score %.2f): asking Whisper", sc)
+                        self.on_burst(np.concatenate(list(self._history)[-25:]))
             except Exception:  # never let a detector bug kill the mic thread
                 log.exception("wake word detector failed")
 

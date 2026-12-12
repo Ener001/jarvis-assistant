@@ -40,6 +40,11 @@ def set_phone(lat, lon, acc=None):
     if -90 <= lat <= 90 and -180 <= lon <= 180:
         _phone = {"lat": lat, "lon": lon, "acc": float(acc) if acc else None, "t": time.time()}
         _phone_fresh.set()
+        try:
+            from . import geo
+            geo.on_fix(lat, lon, acc)
+        except Exception:
+            log.exception("location reminders check failed")
 
 
 def phone_fix(max_age_s: float = 600, wait_s: float = 6) -> dict | None:

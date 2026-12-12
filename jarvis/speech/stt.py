@@ -12,6 +12,37 @@ _HALLUCINATIONS = {"thank you.", "thanks for watching!", "thank you for watching
                    "altyazı m.k.", "izlediğiniz için teşekkürler."}
 
 
+_dll_dirs_done = False
+_cuda_libs = False      # NVIDIA's cuBLAS / cuDNN wheels are installed
+
+
+def cuda_libs() -> bool:
+    _cuda_dll_dirs()
+    return _cuda_libs
+
+
+def _cuda_dll_dirs():
+    """NVIDIA's pip wheels (nvidia-cublas-cu12, nvidia-cudnn-cu12) put their DLLs in site-packages/nvidia/*/bin,
+    which Windows doesn't search: add them, so GPU Whisper works once they're installed."""
+    global _dll_dirs_done, _cuda_libs
+    if _dll_dirs_done:
+        return
+    _dll_dirs_done = True
+    import os
+    import sys
+    from pathlib import Path
+    for base in {Path(p) for p in sys.path if p.endswith("site-packages")}:
+        for b in (base / "nvidia").glob("*/bin"):
+            try:
+                os.add_dll_directory(str(b))
+                os.environ["PATH"] = str(b) + os.pathsep + os.environ.get("PATH", "")
+                log.info("CUDA libraries: %s", b)
+                if b.parent.name == "cublas":
+                    _cuda_libs = True
+            except OSError:
+                pass
+
+
 class WhisperSTT:
     def __init__(self, model: str, device: str, compute_type: str, language: str, hint: str = "Jarvis",
                  languages: list[str] | None = None):
@@ -23,6 +54,7 @@ class WhisperSTT:
         self.model = None
 
     def load(self):
+        _cuda_dll_dirs()
         from faster_whisper import WhisperModel
 
         device = self.device

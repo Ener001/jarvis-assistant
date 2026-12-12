@@ -69,6 +69,8 @@ class Orchestrator:
         self._task: asyncio.Task | None = None
         self._confirm_future: asyncio.Future | None = None
         self._ack_pcm = None   # pre-generated "Online." reply played on every wake
+        self._yes_pcm = None   # "Efendim?" when woken while talking (interrupted)
+        self._interrupted = False
         self.mode = "jarvis"   # personality: jarvis | girlfriend | private
         self.female_voice = False
         self._thread: threading.Thread | None = None
@@ -249,6 +251,16 @@ class Orchestrator:
             self.bus.gestures_changed.emit(False)
             log.info("hand menu off")
 
+    @staticmethod
+    def _now_playing_text() -> str | None:
+        from . import media
+        media.want(5)
+        m = media.latest()
+        if not m or not m.get("title"):
+            return None
+        return ("♪ " if m.get("status") == "Playing" else "❚❚ ") + m["title"][:26] + (
+            " – " + m["artist"][:20] if m.get("artist") else "")
+
     def run_gesture_action(self, item: dict):
         """Something was picked in the hand menu (called from the gesture thread)."""
         a = item.get("action") or {}
@@ -276,6 +288,21 @@ class Orchestrator:
             pyautogui.scroll(int(float(a.get("amount", 3)) * 120))
         elif t == "open_url":
             webbrowser.open(str(a.get("url")))
+        elif t == "meeting_toggle":                       # one item: start notes, or stop + summarize
+            from .tools import meeting
+            tr = self.lang.stt_language == "tr"
+            if meeting.current() is None:
+                async def start():
+                    res, err = await self.registry.execute("meeting_notes", {"action": "start", "source": "both"},
+                                                           self.ctx)
+                    self.bus.notify.emit("Toplantı notu" if tr else "Meeting notes", str(res)[:160])
+                self._call(lambda: asyncio.ensure_future(start()))
+            else:
+                self.trigger("remote", prompt="Toplantı kaydını durdur, özetle ve kaydet." if tr else
+                             "Stop the meeting recording, summarize it and save the summary.")
+        elif t == "music":
+            self._call(lambda: asyncio.ensure_future(self.registry.execute(
+                "play_music", {"query": str(a.get("query")), "kind": str(a.get("kind", "playlist"))}, self.ctx)))
         elif t == "open_app":
             self._call(lambda: asyncio.ensure_future(self.registry.execute("open_application",
                                                                           {"name": str(a.get("target"))}, self.ctx)))
@@ -345,6 +372,7 @@ class Orchestrator:
                                       arming_side=st.arming_side, hand=st.hand, other=st.other,
                                       pointer=st.pointer, hover=st.hover, dwell=round(st.dwell, 2),
                                       items=st.items, crumbs=st.crumbs, event=st.event, slider=st.slider,
+                                      now=self._now_playing_text() if st.open and st.side == "left" else None,
                                       picked=None if st.picked is None or st.picked.get("quiet") else st.picked.get("label", ""))
                 shown = visible
                 if st.picked is not None:
@@ -505,6 +533,10 @@ class Orchestrator:
                 self._ack_pcm = await tts.synthesize(text)
             except Exception:
                 log.warning("couldn't re-make the wake reply", exc_info=True)
+        try:
+            self._yes_pcm = await tts.synthesize(self._yes_text())
+        except Exception:
+            log.debug("couldn't make the interrupted reply", exc_info=True)
 
     _WATCH_ON = re.compile(r"(ekran\w*|screen)\s*(izle|takip et|bak\w* dur|watch)|(watch|follow)\s*(my\s*)?screen")
     _WATCH_OFF = re.compile(r"(ekran\w*|screen)\s*(izleme\w*\s*(bırak|birak|dur|kapat)|takib\w*\s*(bırak|birak))|"
@@ -641,6 +673,10 @@ class Orchestrator:
                     self._ack_pcm = await self.speaker.tts.synthesize(text)
                 except Exception:
                     log.warning("couldn't pre-generate the wake reply; using the chime", exc_info=True)
+            try:
+                self._yes_pcm = await self.speaker.tts.synthesize(self._yes_text())
+            except Exception:
+                log.debug("couldn't make the interrupted reply", exc_info=True)
 
         self._ack_pcm = None
         try:
@@ -653,6 +689,14 @@ class Orchestrator:
         from .scheduler import Scheduler
         self.scheduler = Scheduler(self._run_scheduled, self.bus.notify.emit)
         self.ctx.extra["scheduler"] = self.scheduler
+        from . import geo
+        geo.fire = lambda r: self._call(self._geo_fire, r)
+        avc = self.cfg.get("antivirus") or {}
+        if avc.get("enabled", True):
+            from . import antivirus
+            self.av_watcher = antivirus.Watcher(lambda name, text, d: self._call(self._threat_alert, name, text),
+                                                watch_downloads=bool(avc.get("watch_downloads", True)))
+            self.av_watcher.start()
         self._scheduler_task = asyncio.create_task(self.scheduler.loop())
         if (self.cfg.get("whatsapp") or {}).get("enabled", True):
             from .tools import whatsapp as _wa
@@ -694,7 +738,8 @@ class Orchestrator:
             if vcfg.get("voice_wake", True) and self.wake_enabled_cfg:
                 model = vcfg.get("wake_model", "auto")
                 if model == "auto":
-                    model = "base.en" if self.lang.stt_language == "en" else "base"
+                    # base mishears short names in Turkish ('Kav' -> 'Reyk', ''); small hears them far better
+                    model = "base.en" if self.lang.stt_language == "en" else "small"
                 extra = [str(n) for n in ((self.cfg.get("wake_word") or {}).get("names") or [])]
                 vw = VoiceWake(vp, model, self.lang.stt_language, [self.cfg.assistant_name, *extra],
                                on_wake=lambda rest, audio: self._call(self._on_voice_wake, rest, audio))
@@ -864,6 +909,34 @@ class Orchestrator:
                     await asyncio.sleep(0.1)
         stop.set()
 
+    def _threat_alert(self, name: str, text: str):
+        """A real threat (Defender detected it): HUD red alert, the phone, and said out loud."""
+        tr = self.lang.stt_language == "tr"
+        title = "Güvenlik uyarısı: virüs" if tr else "Security alert: malware"
+        self.bus.notify.emit(title, text[:300])
+        client = getattr(getattr(self, "remote", None), "client", None)
+        if client is not None:
+            client.send_event(type="security_alert", text=text[:300], image="")
+        say = (f"Dikkat. Tehlikeli bir program buldum: {name}. " if tr else f"Warning. I found malware: {name}. ") + (
+            "Ayrıntılar ekranda. Açma, sorarsan ne yapacağını anlatırım." if tr else
+            "The details are on screen. Don't open it; ask me and I'll tell you what to do.")
+        if self.state == State.IDLE and not getattr(self, "silent", False):
+            self.speaker.say(say)
+        else:
+            self._notes = getattr(self, "_notes", [])
+            self._notes.append(say)
+
+    def _geo_fire(self, r: dict):
+        """A location reminder is due (on the event loop): ring like a reminder, and buzz the phone."""
+        tr = self.lang.stt_language == "tr"
+        verb = ("vardın: " if r["on"] == "arrive" else "ayrıldın: ") if tr else (
+            "you're at " if r["on"] == "arrive" else "you left ")
+        label = f"{r['text']} ({verb}{r['place']})" if not tr else f"{r['text']} ({r['place']} – {verb.rstrip(': ')})"
+        client = getattr(getattr(self, "remote", None), "client", None)
+        if client is not None:
+            client.send_event(type="reminder", title="Kav", text=label)
+        asyncio.ensure_future(self._ring({"kind": "reminder", "label": label, "when": "now"}))
+
     async def _run_scheduled(self, job: dict):
         from .scheduler import RINGS
         if job["kind"] in RINGS:
@@ -957,11 +1030,19 @@ class Orchestrator:
         if state == State.IDLE:
             on = self.wake_enabled or self.call is not None   # in a call, speech itself wakes Jarvis
             self.router.set_mode(AudioRouter.MODE_WAKE if on else AudioRouter.MODE_OFF)
-        elif (state == State.SPEAKING and self.cfg.wake_word.interrupt_while_speaking and self.wake_enabled
+        elif (state == State.SPEAKING and self._wake_while_speaking() and self.wake_enabled
               and self.call is None):
             self.router.set_mode(AudioRouter.MODE_WAKE)
         elif state in (State.THINKING, State.SPEAKING):
             self.router.set_mode(AudioRouter.MODE_OFF)
+
+    def _wake_while_speaking(self) -> bool:
+        """'Hey Kav' while Kav talks cuts it off. auto (default): only with a voice profile, which keeps Kav's own
+        voice from the speakers from waking it."""
+        v = (self.cfg.get("wake_word") or {}).get("interrupt_while_speaking", "auto")
+        if str(v).lower() == "auto":
+            return getattr(getattr(self, "router", None), "voiceprint", None) is not None
+        return bool(v)
 
     def _set_wake(self, on: bool):
         self.wake_enabled = on
@@ -998,6 +1079,9 @@ class Orchestrator:
             if hotkey_stop:
                 self._stop_now()                 # hotkey while busy = stop talking and close, right away
                 return
+            if source == "wake" and self.state == State.SPEAKING:
+                self._interrupted = True         # "Hey Kav" while talking: stop, "Efendim?", listen
+                log.info("woken while speaking: interrupting")
             self._interrupt()
         elif self.state == State.IDLE and hotkey_stop and (self.player.busy or self.speaker._pending):
             self._stop_now()                     # an announcement is being read out: just stop it
@@ -1052,11 +1136,23 @@ class Orchestrator:
             return float(self.cfg.remote.get("follow_up_s", 8) or 0)
         return float(self.cfg.audio.follow_up_s or 0)
 
+    def _yes_text(self) -> str:
+        return str((self.cfg.get("wake_word") or {}).get("interrupt_reply") or (
+            "Efendim?" if self.lang.stt_language == "tr" else "Yes?"))
+
+    def _ack(self):
+        """The wake reply: "Efendim?" right after cutting Kav off, otherwise "Online."."""
+        if self._interrupted:
+            self._interrupted = False
+            if self._yes_pcm is not None:
+                return self._yes_pcm
+        return self._ack_pcm
+
     async def _interaction(self, prompt: str | None, with_screen: bool, follow_up: bool = False, chime: bool = True):
         try:
             text = prompt
             if text is not None and not follow_up and self._ack_pcm is not None and self.call is None:
-                self.player.enqueue(self._ack_pcm)   # acknowledge, then get straight to work
+                self.player.enqueue(self._ack())     # acknowledge, then get straight to work
             if (text is None and not follow_up and self.extra_langs and self.language_mode == "ask"
                     and self._conv_lang() is None):
                 if not await self._ask_language():
@@ -1140,7 +1236,7 @@ class Orchestrator:
         if show_state:
             self.set_state(State.LISTENING)
         if chime and self._ack_pcm is not None:
-            self.player.enqueue(self._ack_pcm)   # "Online."
+            self.player.enqueue(self._ack())     # "Online." (or "Efendim?" when it was cut off)
             await self.player.wait_done()        # don't record our own voice
         elif chime and self.cfg.audio.earcons:
             self.player.enqueue(earcon("start"))

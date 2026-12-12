@@ -87,7 +87,9 @@ wake_word:
   models: [hey_jarvis]            # built-in name or path to your own .onnx model
   threshold: 0.5
   names: []                       # extra spellings of the name that wake it (useful for short names, e.g. [kav, kaf, cav])
-  interrupt_while_speaking: false # true = "Hey Jarvis" cuts Jarvis off mid-sentence (may self-trigger on speakers)
+  interrupt_while_speaking: auto  # "Hey Kav" while it talks: it stops and says "Efendim?" (auto = with a voice
+                                  # profile, which keeps its own voice from waking it; true / false to force)
+  interrupt_reply: ""             # what it says then ("" = "Efendim?" / "Yes?")
 
 voice_profile:
   # Teach Jarvis your voice:  python -m jarvis.enroll   (or tray menu -> "Train my voice")
@@ -274,3 +276,10 @@ self_improve:
   log_hours: 72                   # how far back to read the logs
   effort: high
   max_rounds: 25
+
+antivirus:
+  # Kav warns you only about REAL threats: what Microsoft Defender detects (also scanning new downloads as they
+  # arrive) and programs with a tampered signature, and explains what that threat does. Ask "is this program safe?",
+  # "scan my downloads", "is my PC infected?". Your own antivirus (if any) keeps doing its job.
+  enabled: true
+  watch_downloads: true             # scan new programs / archives / scripts in Downloads as they arrive

@@ -133,10 +133,18 @@ class GestureMenu(QWidget):
         p.setFont(QFont("Segoe UI Semibold", 12))
         p.drawText(QRectF(cx - cr * 1.1, cy - cr * 0.72, 2.2 * cr, cr * 0.5),
                    Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, title)
+        hint = self.text["hint"]
+        if st.side == "left" and not st.crumbs:          # the media menu: what's playing, in the middle
+            from .. import media
+            media.want(5)
+            m = media.latest()
+            if m and m.get("title"):
+                hint = ("♪ " if m.get("status") == "Playing" else "❚❚ ") + m["title"][:28] + (
+                    "\n" + m["artist"][:28] if m.get("artist") else "")
         p.setPen(QColor(226, 232, 240, int(210 * f)))
         p.setFont(QFont("Segoe UI", 9))
         p.drawText(QRectF(cx - cr * 0.95, cy - cr * 0.22, 1.9 * cr, cr * 0.95),
-                   Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.text["hint"])
+                   Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, hint)
         # the items
         ir = hands.item_radius(n, hands.PC_RING, hands.PC_ITEM) * short
         grow = 0.6 + 0.4 * f

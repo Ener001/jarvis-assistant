@@ -53,6 +53,8 @@ happens, create the venv in a short path such as `C:\jarvis\.venv`.
 - **"Hey Jarvis" … pause … your request.** Or press **Alt+Space**, or click the orb. A chime means it's listening.
 - Press the hotkey again while you talk to finish early. Press it while Jarvis is speaking or thinking to stop it.
 - After it answers, you have about 4 seconds to follow up without the wake word (`audio.follow_up_s`).
+- **Cutting it off:** say "Hey Kav" / "Hey Jarvis" while it talks and it stops, says "Efendim?" and listens (`wake_word.interrupt_while_speaking: auto` = with a voice profile, so its own voice from the speakers can't wake it).
+- With a voice profile, the name is heard by Whisper `small` (Turkish short names like "Kav" are often misheard by `base`), spelled loosely ("Kaf", "Cav", "Heykav", "Çarvis" all count), and an almost-detected "Hey Jarvis" gets a second listen. With an NVIDIA GPU, `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` in the venv makes speech recognition run on the GPU.
 - **Ctrl+Alt+S**: "What's on my screen? Explain it and solve it." Jarvis screenshots the window you were
   using, explains it out loud, puts the full worked solution in the panel, and draws labelled boxes on the
   real screen.
@@ -207,6 +209,25 @@ frames are sent to Claude only during a video conversation or a requested look, 
 - **Background tasks:** "Research the best laptops under 15,000 TL and tell me when you're done" runs on its own (web search and reading only) while you keep talking. When it's done, Jarvis says the answer in a sentence or two and shows the full result with sources. "What are you working on?" lists the tasks, and you can cancel one. Settings are under `background:`.
 - **Security mode** (tray, or "security mode on"): needs your face profile. When you leave the desk the PC locks (`security.lock_after_s`). If someone else sits at it while you're away, a photo is saved in `data/security/` and sent to the phone app (when it's open), at most once a minute.
 - **HUD panels** (tray "HUD panels", `Ctrl+Alt+U`, or "show/hide the HUD"): translucent panels on the screen edge with the clock, weather (set `hud.city`; only the city name is sent, to open-meteo.com), what's scheduled, an active call, background tasks, the latest message, Jarvis's modes, and CPU / RAM / battery. Clicks go through it, it's left out of Jarvis's screenshots, and it remembers whether it was shown.
+
+- **Live strip** (next to the HUD ring): the song playing with its progress, a meeting being recorded, the next timer counting down, and waiting location reminders. The panel also shows today (battery, uptime, free disk), location reminders and your lists.
+
+## Memory, learning and research
+
+- **"Bunu hatırla" / "remember that…":** facts and preferences you tell Kav are kept in `data/memory.json` and used in every conversation. "What do you know about me?", "forget that" work too.
+- **"Şu konu hakkında bilgi topla" / "learn about X":** a deeper background research run (more searches and pages) whose notes are kept in `data/knowledge/`. Later questions about that topic are answered from those notes.
+- **"Günaydın" / "bugün neler var":** a daily brief with the weather, today's schedule, location reminders, lists, new messages, recent meeting notes, the music and the PC's state.
+
+## Files, meetings, places and music
+
+- **Files:** "geçen hafta indirdiğim PDF'yi aç", "the Excel about the budget", "the contract that mentions Rotterdam": name, type, date and words *inside* documents, through the Windows Search index (it falls back to walking your folders by name). "Son açtığım dosya" opens the last file you had open.
+- **Meeting notes:** "toplantıyı not al" records the microphone (and, for Teams / Zoom / Meet on this PC, what the PC plays), transcribes it as it goes, and when you say stop writes a summary with decisions and action items. Notes are in `data/meetings/`; the audio isn't kept. Tell the people in the room.
+- **Location reminders:** "burayı ev olarak kaydet", then "eve gelince anneni ara de" or "işten çıkınca ekmek al". They use the phone's position while the phone app is open (most phones keep sending it in the background for a while) and ring on the PC and the phone. Saved places are in `data/places.json`.
+- **Music:** "çal Tarkan Şımarık", "rahatlatıcı bir şey çal" plays it straight away in Spotify (no Spotify account link or API key needed) or on YouTube. "What's playing?", next, previous and seek work for Spotify, YouTube in the browser and other players through Windows' media controls.
+
+## Antivirus help
+
+Kav works on top of Microsoft Defender. It warns you only about **real** threats: what Defender detects (it also scans new programs, archives and scripts in Downloads as they arrive) and programs whose digital signature was tampered with. It says what that kind of threat does ("records everything typed, including passwords") and what to do. "Is this program safe?", "scan my downloads", "is my PC infected?", "check the programs running" give a verdict; unsigned or unusual programs are marked "worth a look", not as an alarm. If another antivirus (AVG, Avast…) is installed, it keeps protecting in real time and Kav's scans still use Defender on demand (detections by the other antivirus aren't visible to Kav). Settings: `antivirus:`.
 
 ## Screen understanding
 

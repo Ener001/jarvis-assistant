@@ -709,6 +709,7 @@ def default_items(lang: str, side: str = "right") -> list[dict]:
     keys = lambda *k: {"type": "keys", "keys": list(k)}                                   # noqa: E731
     tool = lambda name, **args: {"type": "tool", "name": name, "args": args}            # noqa: E731
     ask = lambda t, e, screen=False: {"type": "prompt", "prompt": L(t, e), "with_screen": screen}   # noqa: E731
+    music = lambda q: {"type": "music", "query": q, "kind": "playlist"}                 # noqa: E731
     timer = lambda m: {"icon": "⏲", "label": L(f"{m} dk", f"{m} min"), "action": tool("set_timer", seconds=m * 60, label="")}  # noqa
     if side == "left":
         return [
@@ -723,6 +724,13 @@ def default_items(lang: str, side: str = "right") -> list[dict]:
             {"icon": "🗂", "label": L("Sekme", "Tabs"), "slider": {"up": keys("ctrl", "shift", "tab"),
                                                                 "down": keys("ctrl", "tab"), "step": 0.5}},
             {"icon": "⏮", "label": L("Önceki", "Previous"), "action": keys("prevtrack")},
+            {"icon": "🎵", "label": L("Müzik", "Music"), "items": [
+                {"icon": "🌙", "label": L("Sakin", "Chill"), "action": music("chill relaxing")},
+                {"icon": "⚡", "label": L("Enerjik", "Energy"), "action": music("energy workout hits")},
+                {"icon": "🎧", "label": L("Odak", "Focus"), "action": music("lofi focus study")},
+                {"icon": "🇹🇷", "label": L("Türkçe", "Turkish"), "action": music("türkçe pop hits")},
+                {"icon": "🔁", "label": L("Baştan", "Restart"), "action": tool("music_control", action="restart")},
+            ]},
         ]
     return [
         {"icon": "🎙", "label": L("Konuş", "Talk"), "action": {"type": "listen"}},
@@ -731,14 +739,27 @@ def default_items(lang: str, side: str = "right") -> list[dict]:
                                                                        "Look at my screen and tell me briefly what you see.", True)},
             {"icon": "⛅", "label": L("Hava", "Weather"), "action": ask("Hava nasıl? Kısaca.", "What's the weather? Briefly.")},
             {"icon": "📅", "label": L("Bugün", "Today"), "action": ask("Bugün neler var? Kısaca.", "What's on today? Briefly.")},
+            {"icon": "📍", "label": L("Neredeyim", "Where"), "action": ask("Neredeyim? Kısaca.", "Where am I? Briefly.")},
+            {"icon": "❓", "label": L("Bu ne?", "What's this?"), "action": ask(
+                "Ekranımda şu an açık olanı açıkla ya da ne yapmam gerektiğini söyle. Kısaca.",
+                "Explain what's open on my screen right now, or what I should do. Briefly.", True)},
         ]},
         {"icon": "⏲", "label": L("Zamanlayıcı", "Timer"), "items": [timer(1), timer(5), timer(10), timer(25)]},
         {"icon": "🖥", "label": L("Bilgisayar", "PC"), "items": [
             {"icon": "🗔", "label": L("Masaüstü", "Desktop"), "action": keys("win", "d")},
             {"icon": "🔀", "label": L("Pencereler", "Windows"), "action": keys("win", "tab")},
             {"icon": "📸", "label": L("Ekran al", "Snip"), "action": keys("win", "shift", "s")},
+            {"icon": "📊", "label": L("Görevler", "Tasks"), "action": keys("ctrl", "shift", "esc")},
             {"icon": "🔒", "label": L("Kilitle", "Lock"), "action": tool("pc_control", action="lock")},
         ]},
+        {"icon": "📁", "label": L("Dosyalar", "Files"), "items": [
+            {"icon": "🕘", "label": L("Son dosya", "Last file"), "action": tool("recent_files", open=True)},
+            {"icon": "⬇", "label": L("Son indirilen", "Last download"),
+             "action": tool("search_files", folder="Downloads", days=30, open=True)},
+            {"icon": "📂", "label": L("İndirilenler", "Downloads"), "action": tool("open_path", path="~/Downloads")},
+            {"icon": "🗂", "label": L("Masaüstü", "Desktop"), "action": tool("open_path", path="~/Desktop")},
+        ]},
+        {"icon": "📝", "label": L("Not al", "Notes"), "action": {"type": "meeting_toggle"}},
         {"icon": "✨", "label": L("Yeni sohbet", "New chat"), "action": {"type": "new_conversation"}},
         {"icon": "✋", "label": L("Sus", "Stop"), "action": {"type": "stop"}},
     ]

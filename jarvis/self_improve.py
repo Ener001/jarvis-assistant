@@ -96,10 +96,16 @@ def add_lesson(text: str):
 
 
 def lessons_prompt() -> str:
+    """Lessons, plus what Kav remembers about the user and the topics it has notes on (jarvis/memory.py)."""
+    try:
+        from .memory import prompt as memory_prompt
+        mem = memory_prompt()
+    except Exception:
+        mem = ""
     ls = lessons()
     if not ls:
-        return ""
-    return "\n\n# Lessons from your past mistakes (follow them)\n" + "\n".join(f"- {x}" for x in ls)
+        return mem
+    return "\n\n# Lessons from your past mistakes (follow them)\n" + "\n".join(f"- {x}" for x in ls) + mem
 
 
 # ------------------------------------------------------------------ the fixer

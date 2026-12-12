@@ -323,26 +323,35 @@ def pc_control(ctx, action: str, level: int | None = None) -> str:
 # ---------------------------------------------------------------- music
 @registry.tool(
     "play_music",
-    "Play a song, artist, album or playlist on this PC ('çal Tarkan', 'play some lo-fi', a Spotify / YouTube "
-    "link). Opens it in Spotify if installed and asked for, otherwise plays the top YouTube result in the "
-    "browser. media_control pauses / skips / changes volume afterwards.",
+    "Play music on this PC: a song, artist, album or playlist ('çal Tarkan Şımarık', 'play some lo-fi', "
+    "'rahatlatıcı bir şey çal', a Spotify / YouTube link). For a mood or genre, pick a fitting playlist query "
+    "yourself (kind 'playlist', e.g. 'chill lofi'). Uses Spotify when it's installed (starts it right away), "
+    "otherwise the top YouTube result in the browser. music_control pauses / skips / tells what's playing.",
     {"query": {"type": "string", "description": "What to play, or a Spotify / YouTube link"},
+     "kind": {"type": "string", "enum": ["track", "album", "artist", "playlist"],
+              "description": "Spotify: what to look for (default track)"},
      "app": {"type": "string", "enum": ["auto", "youtube", "spotify"]}},
     ["query"])
-def play_music(ctx, query: str, app: str = "auto") -> str:
+def play_music(ctx, query: str, kind: str = "track", app: str = "auto") -> str:
     import os
+    import re
+    from .. import media
     q = query.strip()
     if not q:
         raise ToolError("What should I play?")
-    if q.startswith("https://open.spotify.com/") or app == "spotify":
-        uri = q if q.startswith("https://") else "spotify:search:" + urllib.parse.quote(q)
-        try:
-            os.startfile(uri)
-            return f"Opened {q!r} in Spotify" + ("" if q.startswith("https://") else " (search: press play on "
-                                                    "the top result, or ask me to press Enter)") + "."
-        except OSError:
-            if app == "spotify":
-                raise ToolError("Spotify isn't installed.")
+    want_spotify = app == "spotify" or q.startswith("https://open.spotify.com/") or (
+        app == "auto" and not q.startswith(("https://www.youtube.com/", "https://youtu.be/")) and media.spotify_installed())
+    if want_spotify:
+        m = re.match(r"https://open\.spotify\.com/(?:intl-[a-z]+/)?(track|album|artist|playlist)/([A-Za-z0-9]{22})", q)
+        found = (f"spotify:{m.group(1)}:{m.group(2)}", q) if m else media.find_spotify(q, kind or "track")
+        if found:
+            uri, title = found
+            ok = media.play_spotify(uri)
+            return (f"Playing on Spotify: {title}" if ok else
+                    f"Opened {title} in Spotify, but it didn't report playing (is Spotify signed in?).")
+        if app == "spotify":
+            os.startfile("spotify:search:" + urllib.parse.quote(q))
+            return f"Couldn't find {q!r} directly; opened Spotify's search for it (the user picks, or try other words)."
     url = q if q.startswith(("https://www.youtube.com/", "https://youtu.be/", "https://music.youtube.com/")) else None
     title = q
     if url is None:
@@ -355,6 +364,48 @@ def play_music(ctx, query: str, app: str = "auto") -> str:
         url, title = f"https://www.youtube.com/watch?v={entries[0]['id']}", entries[0].get("title") or q
     os.startfile(url)
     return f"Playing on YouTube: {title}"
+
+
+@registry.tool(
+    "music_control",
+    "What's playing on this PC and controlling it (Spotify, YouTube in the browser, any player): 'status' = "
+    "title, artist, app, position; play, pause, toggle, next, previous; 'seek' to `seconds`; 'restart' the song. "
+    "app = optional part of the app name ('spotify', 'chrome') when several play. Volume: pc_control / media_control.",
+    {"action": {"type": "string", "enum": ["status", "play", "pause", "toggle", "next", "previous", "seek", "restart"]},
+     "app": {"type": "string"},
+     "seconds": {"type": "number"}},
+    ["action"])
+def music_control(ctx, action: str, app: str = "", seconds: float = 0) -> str:
+    from .. import media
+    def fmt(x):
+        return f"{int(x // 60)}:{int(x % 60):02d}"
+    if action == "status":
+        ss = media.sessions()
+        if not ss:
+            return "Nothing is playing (no media apps open)."
+        out = []
+        for x in ss[:4]:
+            appname = (x.get("app") or "?").split("!")[0].replace(".exe", "")
+            pos = f" {fmt(x['pos'])}/{fmt(x['len'])}" if x.get("len") else ""
+            out.append(f"- {appname}: {x.get('title') or '?'}" + (f" – {x['artist']}" if x.get("artist") else "")
+                       + f" [{x.get('status')}{pos}]")
+        return "\n".join(out)
+    if action == "restart":
+        action, seconds = "seek", 0
+    ok = media.control(action, app, seconds if action == "seek" else None)
+    if not ok:
+        if action in ("toggle", "next", "previous"):          # some players only listen to media keys
+            import pyautogui
+            pyautogui.press({"toggle": "playpause", "next": "nexttrack", "previous": "prevtrack"}[action])
+            return f"{action} (media key)"
+        return "No player accepted that (nothing playing?)."
+    if action in ("next", "previous"):
+        import time
+        time.sleep(1.2)
+        np_ = media.now_playing()
+        if np_:
+            return f"Now: {np_.get('title')}" + (f" – {np_['artist']}" if np_.get("artist") else "")
+    return f"{action}: done"
 
 
 # ---------------------------------------------------------------- the phone

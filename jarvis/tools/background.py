@@ -37,9 +37,14 @@ async def _run(ctx, tid: str, task: str):
     client = anthropic.AsyncAnthropic()
     system = SYSTEM.format(owner=owner, assistant=cfg.assistant_name, now=time.strftime("%A %d %B %Y, %H:%M"),
                            language=language)
+    learn = t.get("learn_as") or ""
+    if learn:
+        task = (task + "\n\nThis is for the assistant's knowledge base: be thorough (several independent sources), "
+                "cover the key facts, numbers, dates, how it works, open questions and the latest developments, and "
+                "organise it as reference notes the assistant can answer later questions from.")
     messages: list[dict] = [{"role": "user", "content": task}]
-    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": int(bg.get("max_searches", 5))},
-             {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": int(bg.get("max_fetches", 4)),
+    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": int(bg.get("max_searches", 5)) * (2 if learn else 1)},
+             {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": int(bg.get("max_fetches", 4)) * (2 if learn else 1),
               "max_content_tokens": int(bg.get("max_page_tokens", 6000))}]   # a whole page can be 50k+ tokens
     model = bg.get("model") or "claude-sonnet-5-5"
     try:
@@ -64,6 +69,10 @@ async def _run(ctx, tid: str, task: str):
         else:
             body, spoken = text, text.split("\n", 1)[0][:200]
         t.update(status="done", result=body.strip(), summary=spoken.strip(), finished=time.strftime("%H:%M"))
+        if learn:
+            from .. import memory
+            t["saved"] = memory.save_topic(learn, body.strip(), f"{t.get('steps', 0)} web steps")
+            log.info("background task %s: notes kept as %s", tid, t["saved"])
         log.info("background task %s done: %s tokens, ~$%.3f", tid, t.get("tokens", 0), t.get("cost", 0.0))
     except asyncio.CancelledError:
         t.update(status="cancelled", finished=time.strftime("%H:%M"))
@@ -83,10 +92,13 @@ async def _run(ctx, tid: str, task: str):
     "the user asks for something that takes a while or says 'tell me when it's done'. It can only read the web; "
     "it can't do anything on the PC.",
     {"task": {"type": "string", "description": "The full task, with every detail the user gave (budget, place, "
-                                                "preferences), written so it stands on its own"}},
+                                                "preferences), written so it stands on its own"},
+     "learn_as": {"type": "string", "description": "Optional: when the user wants you to LEARN a topic ('şu konu "
+                  "hakkında bilgi topla', 'research X and remember it'): a short title. The research goes deeper "
+                  "and its notes are kept in your knowledge base (see the knowledge tool)."}},
     ["task"],
 )
-async def start_background_task(ctx, task: str):
+async def start_background_task(ctx, task: str, learn_as: str = ""):
     task = (task or "").strip()
     if not task:
         raise ToolError("What should I work on?")
@@ -95,7 +107,7 @@ async def start_background_task(ctx, task: str):
         raise ToolError("Three background tasks are already running; wait for one to finish or cancel one.")
     tid = uuid.uuid4().hex[:4]
     TASKS[tid] = {"task": task, "status": "running", "started": time.strftime("%H:%M"), "finished": "",
-                  "summary": "", "result": ""}
+                  "summary": "", "result": "", "learn_as": learn_as.strip()}
     TASKS[tid]["_task"] = asyncio.create_task(_run(ctx, tid, task))
     log.info("background task %s started: %s", tid, task[:120])
     return f"Started background task {tid}. Tell the user briefly that you're on it and will let them know."

@@ -105,51 +105,6 @@ def open_path(ctx, path: str) -> str:
     return f"Opened {p}"
 
 
-# ---------------------------------------------------------------- files
-_SKIP_DIRS = {"appdata", "node_modules", ".git", "$recycle.bin", "__pycache__", ".venv", "venv", ".cache",
-              "windows", "program files", "program files (x86)", "programdata"}
-
-
-@registry.tool(
-    "search_files",
-    "Find files/folders by name under the user's folders (Desktop, Documents, Downloads, Pictures, Videos, "
-    "Music, OneDrive) or a given root. `pattern` is a glob ('*.pdf', 'report*') or plain words matched "
-    "against the name. Returns newest first.",
-    {"pattern": {"type": "string"},
-     "root": {"type": "string", "description": "Optional folder to search instead of the defaults."},
-     "max_results": {"type": "integer"}},
-    ["pattern"])
-def search_files(ctx, pattern: str, root: str = "", max_results: int = 20) -> str:
-    home = Path.home()
-    roots = [Path(os.path.expandvars(root))] if root else [
-        home / d for d in ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "OneDrive")]
-    glob = pattern if any(c in pattern for c in "*?[") else None
-    words = pattern.lower().split()
-    hits, deadline = [], time.monotonic() + 8
-    for r in roots:
-        if not r.exists():
-            continue
-        for dirpath, dirnames, filenames in os.walk(r):
-            dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIRS and not d.startswith(".")]
-            for n in filenames + dirnames:
-                ok = fnmatch.fnmatch(n.lower(), glob.lower()) if glob else all(w in n.lower() for w in words)
-                if ok:
-                    hits.append(Path(dirpath) / n)
-            if time.monotonic() > deadline:
-                break
-    if not hits:
-        return "No matches."
-    def info(p: Path):
-        try:
-            st = p.stat()
-            return st.st_mtime, f"{p}  ({st.st_size:,} bytes, modified {datetime.fromtimestamp(st.st_mtime):%Y-%m-%d %H:%M})"
-        except OSError:
-            return 0, str(p)
-    rows = sorted((info(p) for p in hits), reverse=True)[:max(1, min(max_results, 50))]
-    more = f"\n…and {len(hits) - len(rows)} more" if len(hits) > len(rows) else ""
-    return "\n".join(r[1] for r in rows) + more
-
-
 # ---------------------------------------------------------------- windows
 def _windows() -> list[tuple[int, str, str]]:
     out = []

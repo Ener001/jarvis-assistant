@@ -665,6 +665,69 @@ class ActionCard(Layer):
 
 
 # ====================================================================== controller
+class LiveStrip(Layer):
+    """Next to the ring: what's going on right now, one row each - the song playing (with progress), a meeting being
+    recorded, the next timer counting down, a location reminder waiting. Hidden when there's nothing."""
+    W, ROW = 300, 40
+
+    def __init__(self, hud):
+        super().__init__(hud, continuous_fps=4)
+        self.rows: list[dict] = []
+        self.setFixedSize(self.W, Ring.S)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        h = self.hud
+        rows = self.rows[:3]
+        if not rows:
+            p.end()
+            return
+        total = 12 + self.ROW * len(rows)
+        top = (self.height() - total) / 2
+        draw_card(p, QRectF(4, top, self.W - 8, total), h.accent, h.glass, self.k, 12)
+        p.setOpacity(content_opacity(self.k))
+        pulse = 0.55 + 0.45 * math.sin(time.monotonic() * 4)
+        for i, r in enumerate(rows):
+            y = top + 6 + i * self.ROW
+            col = r.get("color") or h.accent
+            # icon disc
+            p.setPen(Qt.NoPen)
+            p.setBrush(alpha(col, (0.25 + 0.3 * pulse) if r.get("live") else 0.22))
+            p.drawEllipse(QRectF(14, y + 7, 24, 24))
+            p.setPen(col)
+            p.setFont(body(10))
+            p.drawText(QRectF(14, y + 7, 24, 24), Qt.AlignCenter, r.get("icon", "•"))
+            # title + right value
+            right = r.get("right", "")
+            rw = 64 if right else 0
+            p.setPen(TEXT)
+            p.setFont(body(9.5))
+            fm = p.fontMetrics()
+            p.drawText(QRectF(46, y + 3, self.W - 66 - rw, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                       fm.elidedText(r.get("title", ""), Qt.ElideRight, int(self.W - 66 - rw)))
+            if right:
+                p.setPen(col)
+                p.setFont(mono(9, QFont.Medium))
+                p.drawText(QRectF(self.W - 18 - rw, y + 3, rw, 18), Qt.AlignRight | Qt.AlignVCenter, right)
+            sub = r.get("sub", "")
+            frac = r.get("progress")
+            if sub:
+                p.setPen(SLATE)
+                p.setFont(body(8))
+                fm = p.fontMetrics()
+                p.drawText(QRectF(46, y + 19, self.W - 66, 14), Qt.AlignLeft | Qt.AlignVCenter,
+                           fm.elidedText(sub, Qt.ElideRight, int(self.W - 66)))
+            if isinstance(frac, (int, float)):
+                yb = y + 34
+                p.setPen(Qt.NoPen)
+                p.setBrush(alpha(col, 0.16))
+                p.drawRoundedRect(QRectF(46, yb, self.W - 66, 2.5), 1.2, 1.2)
+                p.setBrush(col)
+                p.drawRoundedRect(QRectF(46, yb, (self.W - 66) * max(0.0, min(1.0, float(frac))), 2.5), 1.2, 1.2)
+        p.end()
+
+
 class Hud(QObject):
     """Owns the layers and decides which ones are on screen."""
     card_requested = Signal(str, object, float)      # title, rows, seconds (from any thread)
@@ -693,7 +756,8 @@ class Hud(QObject):
         self.ring, self.voice, self.panel = Ring(self), VoiceBar(self), Panel(self)
         self.alert_card, self.card, self.game = AlertCard(self), ContextCard(self), GameStrip(self)
         self.action = ActionCard(self)
-        self._layers = (self.ring, self.voice, self.panel, self.alert_card, self.card, self.game, self.action)
+        self.live = LiveStrip(self)
+        self._layers = (self.ring, self.voice, self.panel, self.alert_card, self.card, self.game, self.action, self.live)
         self._place()
         bus = orch.bus
         bus.state_changed.connect(self._on_state)
@@ -720,6 +784,7 @@ class Hud(QObject):
         rx = g.right() - Ring.S - m + 1 if right else g.left() + m
         ry = g.top() + m if self.corner.startswith("top") else g.bottom() - Ring.S - m
         self.ring.move(rx, ry)
+        self.live.move(rx - LiveStrip.W - 4 if right else rx + Ring.S + 4, ry)
         self.panel.setFixedSize(Panel.W, g.height() - Ring.S - 3 * m)
         px = g.right() - Panel.W - m + 1 if right else g.left() + m
         self.panel.move(px, g.top() + Ring.S + 2 * m if self.corner.startswith("top") else g.top() + m)
@@ -736,7 +801,7 @@ class Hud(QObject):
         if self.on:
             self._tick()
         else:
-            for layer in (self.ring, self.voice, self.panel, self.alert_card, self.game):
+            for layer in (self.ring, self.voice, self.panel, self.alert_card, self.game, self.live):
                 layer.fade(False)
 
     def show(self):
@@ -867,12 +932,15 @@ class Hud(QObject):
         self._check_alerts(mem)
         working = bool(self.execution_tree(only_live=True))
         if self.gaming:
-            for layer in (self.ring, self.voice, self.panel):
+            for layer in (self.ring, self.voice, self.panel, self.live):
                 layer.fade(False)
             self.game.fade(True)
             return
         self.game.fade(False)
         self.ring.fade(True)
+        self.live.rows = self.live_rows()
+        self.live.fade(bool(self.live.rows))
+        self.live.update()
         self.panel.fade(self.style == "full" or working)
         self.panel.update()
 
@@ -953,19 +1021,116 @@ class Hud(QObject):
                 rows.append((2, f"{t['steps']} web steps", "", alpha(SLATE, 0.8), False))
         return rows[:12]
 
+    def live_rows(self) -> list[dict]:
+        """The strip next to the ring: meeting recording, music, the nearest timer, location reminders."""
+        rows = []
+        tr = str(self.cfg.get("language_mode", "tr")) == "tr"
+        try:
+            from ..tools import meeting
+            r = meeting.current()
+            if r is not None:
+                el = r.elapsed()
+                last = r.lines[-1].split("] ", 1)[-1] if r.lines else ("dinliyorum…" if tr else "listening…")
+                rows.append({"icon": "●", "title": ("Toplantı kaydı" if tr else "Recording meeting") +
+                             (f" – {r.title}" if r.title else ""), "right": f"{int(el // 60)}:{int(el % 60):02d}",
+                             "sub": last, "progress": r.level, "color": RED, "live": True})
+        except Exception:
+            log.debug("meeting row", exc_info=True)
+        sched = (getattr(self.orch, "ctx", None) and self.orch.ctx.extra.get("scheduler")) or None
+        if sched is not None:
+            from datetime import datetime
+            now = datetime.now()
+            for j in sorted(sched.upcoming(), key=lambda j: j.get("when", "")):
+                if j.get("kind") not in ("timer", "alarm", "reminder"):
+                    continue
+                try:
+                    left = (datetime.fromisoformat(j["when"]) - now).total_seconds()
+                except ValueError:
+                    continue
+                if 0 <= left <= 3600:
+                    name = {"timer": ("Zamanlayıcı", "Timer"), "alarm": ("Alarm", "Alarm"),
+                            "reminder": ("Hatırlatma", "Reminder")}[j["kind"]][0 if tr else 1]
+                    length = float(j.get("length") or 0)
+                    rows.append({"icon": "⏲", "title": name + (f" – {j['label']}" if j.get("label") else ""),
+                                 "right": f"{int(left // 60)}:{int(left % 60):02d}",
+                                 "sub": (f"{j['when'][11:16]}" + (f"  ·  {len(sched.upcoming())} " +
+                                         ("planlı" if tr else "scheduled") if len(sched.upcoming()) > 1 else "")),
+                                 "progress": (1 - left / length) if length else None, "color": AMBER,
+                                 "live": left < 60})
+                    break
+        try:
+            from .. import media
+            media.want(8)
+            m = media.latest()
+            if m and m.get("title") and m.get("status") in ("Playing", "Paused"):
+                app = (m.get("app") or "").split("!")[0].replace(".exe", "").split(".")[-1]
+                pos, ln = float(m.get("pos") or 0), float(m.get("len") or 0)
+                right = f"{int(pos // 60)}:{int(pos % 60):02d}" if ln else ""
+                rows.append({"icon": "♪" if m["status"] == "Playing" else "❚❚", "title": m["title"],
+                             "sub": " · ".join(x for x in (m.get("artist"), app) if x), "right": right,
+                             "progress": (pos / ln) if ln else None, "color": QColor("#34D399"),
+                             "live": m["status"] == "Playing"})
+        except Exception:
+            log.debug("music row", exc_info=True)
+        try:
+            from .. import geo
+            st = geo.status()
+            if st["reminders"]:
+                rows.append({"icon": "📍", "title": (f"{st['reminders']} konum hatırlatması" if tr else
+                                                     f"{st['reminders']} location reminder(s)"),
+                             "sub": ((("şu an: " if tr else "now at: ") + st["place"]) if st["place"] else ""),
+                             "color": QColor("#818CF8")})
+        except Exception:
+            log.debug("geo row", exc_info=True)
+        return rows
+
     def _collect(self):
         out = []
         o = self.orch
+        tr = str(self.cfg.get("language_mode", "tr")) == "tr"
+        today = [(time.strftime("%A %d %B  ·  %H:%M"), TEXT)]
+        try:
+            import psutil
+            bat = psutil.sensors_battery()
+            if bat is not None:
+                left = "" if bat.power_plugged or bat.secsleft in (None, psutil.POWER_TIME_UNLIMITED,
+                                                                   psutil.POWER_TIME_UNKNOWN) else \
+                    f" · {bat.secsleft // 3600}h{bat.secsleft % 3600 // 60:02d} left"
+                today.append((f"battery {bat.percent:.0f}% {'⚡' if bat.power_plugged else ''}{left}",
+                              RED if bat.percent < 15 and not bat.power_plugged else SLATE))
+            up = time.time() - psutil.boot_time()
+            du = psutil.disk_usage("C:\\")
+            today.append((f"up {int(up // 86400)}d {int(up % 86400 // 3600)}h  ·  disk {du.free / 2**30:.0f} GB free",
+                          AMBER if du.free < 10 * 2**30 else SLATE))
+        except Exception:
+            pass
+        out.append(("TODAY", today))
         if self.weather.text:
             out.append(("WEATHER", [(self.weather.text, TEXT)]))
         sched = (getattr(o, "ctx", None) and o.ctx.extra.get("scheduler")) or None
         nxt = []
         if sched is not None:
-            for j in sorted(sched.upcoming(), key=lambda j: j.get("when", ""))[:3]:
-                who = ", ".join(j.get("contacts") or [])
+            for j in sorted(sched.upcoming(), key=lambda j: j.get("when", ""))[:4]:
+                who = ", ".join(j.get("contacts") or []) or j.get("label") or ""
                 nxt.append((f"{j.get('when', '')[5:16].replace('T', ' ')}  {j.get('kind', '')}: {who}"[:46], TEXT))
         if nxt:
             out.append(("NEXT", nxt))
+        try:
+            from .. import geo
+            rs = geo.reminders()[:3]
+            if rs:
+                out.append(("PLACES", [(f"{'→' if r['on'] == 'arrive' else '←'} {r['place']}: {r['text']}"[:46], TEXT)
+                                       for r in rs]))
+        except Exception:
+            pass
+        try:
+            from ..tools.everyday import _load_lists
+            ls = {k: v for k, v in _load_lists().items() if v}
+            if ls:
+                out.append(("LISTS", [(f"{k}: {len(v)} · {', '.join(map(str, v[:3]))}"[:46], TEXT)
+                                      for k, v in list(ls.items())[:3]]))
+        except Exception:
+            pass
         try:
             from ..tools.whatsapp_inbox import INBOX
             self.unread = bool(INBOX) and time.time() - INBOX[-1].get("at", time.time()) < 600
