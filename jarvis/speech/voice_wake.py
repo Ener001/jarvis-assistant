@@ -129,7 +129,10 @@ class VoiceWake:
                     # others talking in the room: only short bursts ("Hey Kav, ...") and not too often, so Whisper
                     # doesn't run on every conversation around the PC
                     import time as _t
-                    if guest is None or len(audio) > 16000 * 4 or _t.monotonic() - getattr(self, "_guest_t", 0) < 2:
+                    # a guest only when the voice is clearly someone else's: a borderline score may be the owner
+                    # (a cold, a far mic) and is ignored as before, never treated as a guest or as the owner
+                    if (guest is None or score >= self.vp.threshold - 0.12 or len(audio) > 16000 * 4
+                            or _t.monotonic() - getattr(self, "_guest_t", 0) < 2):
                         log.debug("burst ignored: speaker score %.2f", score)
                         continue
                     self._guest_t = _t.monotonic()

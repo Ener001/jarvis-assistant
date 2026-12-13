@@ -787,6 +787,7 @@ class _Ears:
         self._user_q: queue.Queue = queue.Queue(maxsize=200)
         self.reason, self.who, self._audio = "", "them", np.zeros(0, np.int16)
         self._meanwhile: list = []                   # the other side while Kav talks (no interruption)
+        self._tap_t = 0.0                            # last time the relay handed over the user's voice
         self._meanwhile_loud = 0
 
     def start(self):
@@ -798,11 +799,40 @@ class _Ears:
         if self.name_ear is not None:
             RELAY.tap = self._user_audio
             threading.Thread(target=self._check_names, name="wa-ears-name", daemon=True).start()
+            self._own_mic(True)
         threading.Thread(target=self._run, name="wa-ears", daemon=True).start()
         return self
 
+    def _own_mic(self, on: bool):
+        """The user's PC microphone, listen-only: "Hey Kav" works even while their voice isn't going into the call
+        (they only listen, or Kav plays a song). Nothing from it is sent into the call."""
+        old, self._mic = getattr(self, "_mic", None), None
+        if old is not None:
+            try:
+                old.stop(); old.close()
+            except Exception:
+                pass
+        if not on:
+            return
+        try:
+            import sounddevice as sd
+            rate = int(sd.query_devices(kind="input")["default_samplerate"]) or 48000
+
+            def cb(d, f, t, s):
+                if time.monotonic() - self._tap_t > 0.3:      # the relay isn't already handing the voice over
+                    try:
+                        self._user_q.put_nowait((d[:, 0].copy(), rate))
+                    except queue.Full:
+                        pass
+            self._mic = sd.InputStream(samplerate=rate, channels=1, dtype="int16", blocksize=rate // 25, callback=cb)
+            self._mic.start()
+        except Exception:
+            log.warning("couldn't listen to the PC microphone during the call", exc_info=True)
+            self._mic = None
+
     def stop(self):
         self._stop.set()
+        self._own_mic(False)
         self._untap()
         try:
             self._bursts.put_nowait(None)
@@ -826,6 +856,7 @@ class _Ears:
 
     def _user_audio(self, pcm: np.ndarray, rate: int):
         """The user's voice on its way into the call (relay thread): just queue it."""
+        self._tap_t = time.monotonic()
         try:
             self._user_q.put_nowait((pcm, rate))
         except queue.Full:
@@ -932,6 +963,7 @@ class _Ears:
         except Exception:
             log.warning("listening during playback failed", exc_info=True)
         finally:
+            self._own_mic(False)
             self._untap()
             self._done.set()
 
