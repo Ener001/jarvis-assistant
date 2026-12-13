@@ -150,19 +150,25 @@ class Voice:
                                            repetition_penalty=10.0, speed=speed, enable_text_splitting=True,
                                            max_new_tokens=int(expect * 1.6 * 21.5) + 20)
             a = np.asarray(out["wav"], dtype=np.float32)
+            # measure the speech itself: without the silence / breath the model puts around it ("Tamam." is
+            # ~0.8 s of speech in 2.3 s of audio; measured raw it looked made-up and was made again and again)
+            a = trim(a, 24000, tail_s=0.0)
             dur = len(a) / 24000
             if best is None or len(a) < len(best):           # of a too-long first try and the retry: the shorter
                 best = a
             if dur <= expect * 1.6:
                 break
-            log.info("too long (%.1f s for %d chars): again", dur, len(text))
+            log.info("too long (%.1f s of speech for %d chars): again", dur, len(text))
         if len(best) / 24000 > expect * 1.6:
-            best = best[:int(expect * 1.6 * 24000)]
+            best = best[:int(expect * 1.6 * 24000)].copy()
+            f = min(len(best) // 4, 2400)                    # cut: fade out over 0.1 s, no click
+            if f > 1:
+                best[-f:] *= np.linspace(1, 0, f)
         try:                                       # gentle: what's left of the hum (a stronger gate blurred words)
             best, _ = denoise(best, 24000, strength=0.25, floor_db=-10.0)
         except Exception:
             log.debug("cleaning a sentence failed", exc_info=True)
-        best = trim(best, 24000)
+        best = np.concatenate([best, np.zeros(int(0.16 * 24000), np.float32)])   # the short pause after it
         pcm = (np.clip(best, -1, 1) * 32767).astype(np.int16).tobytes()
         if len(text) <= 40:
             self.cache[key] = pcm

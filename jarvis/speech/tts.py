@@ -157,21 +157,33 @@ class XttsTTS:
         cls._stop_leftover()
 
     @staticmethod
-    def _stop_leftover():
-        """A voice server Kav started before it was restarted (its pid is in data/voice/server.pid): stop it, but
-        only if that process really is the voice server."""
+    def _stop_leftover(port: int = 18767):
+        """A voice server Kav started before it was restarted or crashed (its pid in data/voice/server.pid, or
+        whatever voice server holds its port): stop it, but only a process that really is Kav's voice server.
+        A leftover one keeps the port, the new one can't start, and Kav would speak with the fallback voice."""
         from ..config import ROOT_DIR
         pid_file = ROOT_DIR / "data" / "voice" / "server.pid"
+        pids = set()
         try:
-            pid = int(pid_file.read_text().strip())
+            pids.add(int(pid_file.read_text().strip()))
         except (OSError, ValueError):
-            return
+            pass
         try:
             import psutil
-            p = psutil.Process(pid)
-            if "xtts_server" in " ".join(p.cmdline()):
-                p.terminate()
-                p.wait(5)
+            for c in psutil.net_connections("tcp"):
+                if c.laddr and c.laddr.port == port and c.status == psutil.CONN_LISTEN and c.pid:
+                    pids.add(c.pid)
+            for pid in pids:
+                try:
+                    p = psutil.Process(pid)
+                    if "jarvis.speech.xtts_server" in " ".join(p.cmdline()) and \
+                            (XttsTTS._proc is None or p.pid != XttsTTS._proc.pid):
+                        p.terminate()
+                        p.wait(5)
+                        import logging
+                        logging.getLogger(__name__).info("stopped a leftover voice server (pid %s)", pid)
+                except Exception:
+                    pass
         except Exception:
             pass
         try:
@@ -190,7 +202,7 @@ class XttsTTS:
         from ..config import ROOT_DIR
         if XttsTTS._proc is not None and XttsTTS._proc.poll() is None:
             return
-        XttsTTS._stop_leftover()                      # one from before a restart would hold the port
+        XttsTTS._stop_leftover(self.port)             # one from before a restart would hold the port
         py = self._python()
         if not os.path.exists(py):
             raise RuntimeError(f"the voice environment isn't installed ({py})")
@@ -310,7 +322,12 @@ class XttsTTS:
             return np.frombuffer(bytes(pcm[:len(pcm) // 2 * 2]), dtype=np.int16)
         except Exception as e:
             self._ready = False
-            if not self._warned:
+            lg = logging.getLogger(__name__)
+            if "still loading" in str(e):                   # normal for ~15-30 s after Kav starts
+                if not getattr(self, "_told_loading", False):
+                    self._told_loading = True
+                    lg.info("own voice still loading; the fallback voice speaks meanwhile")
+            elif not self._warned:                          # a real problem: said once (not every sentence)
                 self._warned = True
-                logging.getLogger(__name__).warning("own voice unavailable (%r); using the fallback voice", e)
+                lg.warning("own voice unavailable (%r); using the fallback voice", e)
             return await self.fallback.synthesize(text)
