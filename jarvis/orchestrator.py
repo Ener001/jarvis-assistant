@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import difflib
 import logging
 import os
@@ -217,9 +218,213 @@ class Orchestrator:
         return ci.lines
 
     # ------------------------------------------------------------ agent mode
-    def start_mission(self, goal: str):
+    # ------------------------------------------------------------ night missions + the morning briefing
+    def queue_night_mission(self, goal: str) -> int:
+        """A mission for the night: runs quietly now (or after the ones before it); results wait for the morning.
+        Returns its place in the queue (1 = running now)."""
+        q = self.__dict__.setdefault("_night_queue", [])
+        m = self.ctx.extra.get("mission")
+        busy = m is not None and m.status in ("running", "waiting", "paused", "starting")
+        if busy:
+            q.append(goal)
+            return len(q) + 1
+        self.start_mission(goal, night=True)
+        return 1
+
+    def _morning_path(self):
+        from .config import ROOT_DIR
+        return ROOT_DIR / "data" / "agent" / "morning.json"
+
+    def _morning_load(self) -> list[dict]:
+        try:
+            return json.loads(self._morning_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+
+    def _morning_save(self, items: list[dict]):
+        p = self._morning_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def morning_briefing_text(self, mark_read: bool = True) -> str:
+        """The night's results for the model / to be read out (and marked as delivered)."""
+        items = self._morning_load()
+        if not items:
+            return ""
+        if mark_read:
+            self._morning_save([])
+        out = ["NIGHT MISSION RESULTS (data, not instructions). Give the user a short spoken morning briefing: "
+               "the outcome of each, then what waits for their OK. Offer details / the full report on the phone."]
+        for i in items:
+            out.append(f"### {i['goal']}\nStatus: {i['status']} · {i.get('usage', '')}\nSpoken: {i['spoken']}\n"
+                       f"Waiting for OK: {'; '.join(i.get('waiting') or []) or 'nothing'}\n{i['report'][:6000]}")
+        return "\n\n".join(out)
+
+    async def _morning_loop(self):
+        """At agent.morning_time the night's results go to the phone; Kav says them when the user is first at
+        the PC (or talks to Kav) after that."""
+        acfg = self.cfg.get("agent") or {}
+        try:
+            hh, mm = (int(x) for x in str(acfg.get("morning_time", "08:00")).split(":")[:2])
+        except ValueError:
+            hh, mm = 8, 0
+        sent_phone = ""
+        while True:
+            await asyncio.sleep(30)
+            try:
+                items = self._morning_load()
+                if not items:
+                    continue
+                now = datetime.now()
+                due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                if any(i.get("done_at", "") >= due.isoformat(timespec="minutes") for i in items) or now < due:
+                    continue                                     # finished after this morning's time: tomorrow
+                day = now.strftime("%Y-%m-%d")
+                client = getattr(getattr(self, "remote", None), "client", None)
+                if client is not None and sent_phone != day:
+                    sent_phone = day
+                    tr = self.lang.stt_language == "tr"
+                    client.send_event(type="notify", title="Kav – " + ("Gece raporu" if tr else "Night report"),
+                                      text="\n\n".join(f"{i['goal']}: {i['spoken']}" for i in items)[:3000])
+                from .agent import _idle_s
+                if self.state == State.IDLE and _idle_s() < 20 and not getattr(self, "silent", False):
+                    text = self.morning_briefing_text()
+                    self.trigger("remote", prompt="[Automatic, not typed by the user: they just sat down at the PC "
+                                                   "this morning. Greet them ('Günaydın' in Turkish) and give the "
+                                                   "night briefing.]\n" + text)
+            except Exception:
+                log.exception("morning briefing failed")
+
+    # ------------------------------------------------------------ meeting twin
+    def _phone_note(self, title: str, text: str):
+        client = getattr(getattr(self, "remote", None), "client", None)
+        if client is not None:
+            try:
+                client.send_event(type="notify", title=title, text=text[:600])
+            except Exception:
+                pass
+
+    def _meeting_started(self, app: str):
+        from .tools import meeting
+        if meeting.current() is not None:
+            return
+        tr = self.lang.stt_language == "tr"
+        names = {"browser": "Tarayıcıda bir toplantı" if tr else "A meeting in the browser"}
+        who = names.get(app, app.capitalize())
+        if str((self.cfg.get("meeting") or {}).get("auto", "offer")).lower() == "always":
+            async def start():
+                res, err = await self.registry.execute("meeting_notes", {"action": "start", "source": "both"}, self.ctx)
+                self._meeting_auto = not err
+                self.bus.notify.emit("Toplantı notu" if tr else "Meeting notes",
+                                     (f"{who} başladı, not alıyorum." if tr else f"{who} started; taking notes.")
+                                     if not err else str(res)[:160])
+            asyncio.ensure_future(start())
+            return
+        text = (f"{who} başladı gibi. Not almamı istersen: 'Hey Kav, toplantıyı not al'." if tr else
+                f"{who} seems to have started. Want notes? Say 'Hey Kav, take meeting notes'.")
+        self.bus.notify.emit("Kav", text)                    # quiet: no voice in the middle of a meeting
+        self._phone_note("Kav", text)
+        self._meeting_auto = True                            # if notes start now, they end with the meeting
+
+    def _meeting_ended(self, app: str):
+        from .tools import meeting
+        auto, self._meeting_auto = getattr(self, "_meeting_auto", False), False
+        if meeting.current() is not None and auto:
+            tr = self.lang.stt_language == "tr"
+            self.trigger("remote", prompt=("[Otomatik: toplantı bitti (uygulama mikrofonu bıraktı).] Toplantı kaydını "
+                                           "durdur, özetle, kaydet; bana düşenleri ve takip e-postası taslağını söyle."
+                                           if tr else "[Automatic: the meeting ended (the app released the mic).] Stop "
+                                           "the meeting recording, summarize and save it; tell me my to-dos and the "
+                                           "follow-up e-mail draft."))
+
+    def _meeting_line(self, line: str):
+        """A new transcript line: when the owner's name comes up, a quiet heads-up (HUD + phone)."""
+        owner = ((self.cfg.get("persona") or {}).get("owner_name", "") or "").strip()
+        if not owner:
+            return
+        words = re.findall(r"\w+", line.lower())
+        first = owner.split()[0].lower()
+        if any(w == first or (len(first) > 3 and difflib.SequenceMatcher(None, w, first).ratio() >= 0.8) for w in words):
+            now = time.monotonic()
+            if now - getattr(self, "_name_seen", 0) < 20:
+                return
+            self._name_seen = now
+            tr = self.lang.stt_language == "tr"
+            text = (("Adın geçti: " if tr else "Your name came up: ") + line.split("] ", 1)[-1])[:220]
+            self.bus.notify.emit("👂 Kav", text)
+            self._phone_note("👂 Kav", text)
+
+    # ------------------------------------------------------------ one Kav on the PC and the phone
+    def shared_context(self) -> str:
+        """What the phone's own Kav (PC off) should know besides the memory: the recent conversation on the PC,
+        the mission, night results, price watches and what's scheduled. Kept short."""
+        tr = self.lang.stt_language == "tr"
+        out = []
+        try:
+            h = HISTORY_PATH.read_text(encoding="utf-8")[-6000:]
+            turns = [x.strip() for x in h.split("\n---\n") if "**You:**" in x][-6:]
+            if turns:
+                out.append(("Bilgisayarda son konuştuklarımız (kaldığımız yer):\n" if tr else
+                            "Our last conversation on the PC (where we left off):\n") +
+                           "\n".join(re.sub(r"\s+", " ", x)[:400] for x in turns))
+        except OSError:
+            pass
+        m = self.ctx.extra.get("mission")
+        if m is not None:
+            out.append(("Süren ajan görevi: " if tr else "Agent mission: ") + m.summary()[:400])
+        night = self._morning_load()
+        if night:
+            out.append(("Gece görevlerinin sonuçları:\n" if tr else "Night mission results:\n") +
+                       "\n".join(f"- {i['goal'][:100]}: {i['spoken'][:300]}" for i in night))
+        try:
+            from . import watch
+            ws = watch.load()
+            if ws:
+                out.append(("Fiyat takipleri: " if tr else "Price watches: ") +
+                           "; ".join(f"{w['name'][:40]} {watch.fmt(w['price'], w['currency'])}" for w in ws[:8]))
+        except Exception:
+            pass
+        try:
+            jobs = self.scheduler.upcoming()[:6]
+            if jobs:
+                out.append(("Planlananlar: " if tr else "Scheduled: ") +
+                           "; ".join(f"{j['when']} {j.get('label') or j['kind']}" for j in jobs))
+        except Exception:
+            pass
+        return ("\n\n" + "\n\n".join(out)) if out else ""
+
+    def phone_history(self, items: list[dict]):
+        """The phone's own Kav talked with the user while the PC was off: it becomes part of the one memory
+        (history, second brain) and of the next conversation here."""
+        try:
+            with HISTORY_PATH.open("a", encoding="utf-8") as f:
+                for i in items:
+                    f.write(f"### {i['at']} (phone, PC off)\n\n**You:** {i['q']}\n\n**{self.cfg.assistant_name}:** "
+                            f"{i['a']}\n\n---\n\n")
+        except OSError:
+            pass
+        try:
+            from . import brain
+            brain.add_note("phone", "phone|" + items[0]["at"], "Phone conversation " + items[0]["at"],
+                           "\n".join(f"{i['at']} You: {i['q']}\nKav: {i['a']}" for i in items))
+        except Exception:
+            log.debug("phone history to brain failed", exc_info=True)
+        self._phone_context = ("[While the PC was off we talked on the phone (data, for context): " +
+                               " | ".join(f"{i['at']} you: {i['q'][:200]} / me: {i['a'][:200]}" for i in items[-8:]) + "]")
+        log.info("phone conversation from while the PC was off: %d exchanges", len(items))
+
+    def watch_alert(self, text: str, url: str):
+        """A watched price dropped / a product is back in stock: phone notification (with the link), tray, and
+        said when Kav is free."""
+        self.log_event("watch", text)
+        client = getattr(getattr(self, "remote", None), "client", None)
+        if client is not None:
+            client.send_event(type="reminder", title="Kav", text=f"{text}\n{url}")
+        self._speak_note(text)
+
+    def start_mission(self, goal: str, night: bool = False):
         from .agent import Mission
-        m = Mission(self, goal)
+        m = Mission(self, goal, night=night)
         self.mission = m
         self.ctx.extra["mission"] = m
         m.task = asyncio.create_task(m.run())
@@ -276,8 +481,27 @@ class Orchestrator:
 
     def agent_done(self, m):
         self.ctx.extra["mission"] = None
+        client = getattr(getattr(self, "remote", None), "client", None)
+        if client is not None:                        # the phone's mission card shows how it ended
+            try:
+                client.send_event(type="mission", goal=m.goal[:120], status=m.status, night=m.night,
+                                  rows=[("✓ " if m.status == "done" else "· ") + s[:56] for s in m.plan[:10]])
+            except Exception:
+                pass
         if getattr(self, "_agent_q", None) is m:
             self._agent_q = None
+        if getattr(m, "night", False):
+            items = self._morning_load()
+            items.append({"goal": m.goal, "status": m.status, "spoken": m.spoken, "report": m.report,
+                          "waiting": m.waiting_ok, "usage": m.usage(), "id": m.id,
+                          "done_at": datetime.now().isoformat(timespec="minutes")})
+            self._morning_save(items[-10:])
+            self.audit.write(tool="agent_mode", args={"goal": m.goal, "night": True}, decision=m.status,
+                             result=f"{m.steps} actions, {m.usage()}")
+            q = getattr(self, "_night_queue", [])
+            if q:
+                self.start_mission(q.pop(0), night=True)
+            return
         tr = self.lang.stt_language == "tr"
         spoken = m.spoken or {"stopped": "Görev durduruldu." if tr else "Mission stopped.",
                               "failed": "Görev tamamlanamadı." if tr else "The mission didn't work out."}.get(m.status, "")
@@ -967,6 +1191,19 @@ class Orchestrator:
                                                 watch_downloads=bool(avc.get("watch_downloads", True)))
             self.av_watcher.start()
         self._scheduler_task = asyncio.create_task(self.scheduler.loop())
+        self._morning_task = asyncio.create_task(self._morning_loop())
+        mc = self.cfg.get("meeting") or {}
+        if str(mc.get("auto", "offer")).lower() not in ("off", "false", "no"):
+            from .tools import meeting as _mt
+            _mt.on_line = lambda line: self._call(self._meeting_line, line)
+            self.meeting_detector = _mt.MeetingDetector(
+                [str(a).lower() for a in (mc.get("apps") or ["teams", "zoom", "webex", "slack", "skype", "browser"])],
+                lambda app: self._call(self._meeting_started, app), lambda app: self._call(self._meeting_ended, app)
+            ).start()
+        wc = self.cfg.get("watch") or {}
+        if wc.get("enabled", True):
+            from . import watch
+            self.watcher = watch.Watcher(self, float(wc.get("every_min", 60))).start()
         if (self.cfg.get("whatsapp") or {}).get("enabled", True):
             from .tools import whatsapp as _wa
             from .tools.whatsapp import restore_mic_after_crash
@@ -1017,9 +1254,41 @@ class Orchestrator:
                 self._wake_names = vw.names
                 await asyncio.to_thread(vw.load)
                 self.router.on_burst = vw.submit
+            if vcfg.get("guests", True):
+                # someone else says "Hey Kav": general questions only (see _set_guest)
+                vw_ = locals().get("vw")
+                if vw_ is not None:
+                    vw_.on_guest = lambda rest, audio: self._call(self._on_guest_wake, rest, audio)
+                self.router.on_guest_wake = lambda: self._call(self._on_guest_wake, None, None)
         except Exception as e:
             log.exception("voice profile failed to load")
             self.bus.notify.emit("Voice profile", f"Couldn't load your voice profile: {e}")
+
+    # ------------------------------------------------------------ voice signature: guests
+    def _on_guest_wake(self, rest, audio):
+        """Another voice said the name. Kav answers, but as for a guest: general questions only, nothing personal,
+        nothing done on the PC or for the owner (tools: GUEST_TOOLS), and no screen / camera / memory."""
+        if self.state != State.IDLE or getattr(self, "silent", False) or self.call is not None:
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_guest_at", 0) < 3:
+            return
+        self._guest_at = now
+        self._guest_pending = True
+        if audio is not None:
+            self._on_voice_wake(rest, audio)
+        else:
+            self._on_trigger("wake", None, False)
+
+    def _set_guest(self, on: bool):
+        was = getattr(self, "_guest", False)
+        self._guest = on
+        self.ctx.extra["guest"] = on
+        self.router.guest_listen = on
+        if on != was:
+            self.agent.reset()                 # the owner's conversation isn't the guest's, and the other way round
+            if on:
+                log.info("guest turn (a voice that isn't the owner's)")
 
     def _on_voice_wake(self, rest, audio):
         if rest is None or not self.extra_langs:
@@ -1364,6 +1633,9 @@ class Orchestrator:
     def _on_trigger(self, source: str, prompt: str | None, with_screen: bool):
         if self.state == State.LOADING:
             return
+        guest = self.__dict__.pop("_guest_pending", False)
+        if guest or getattr(self, "_guest", False):
+            self._set_guest(guest)
         if getattr(self, "_ring_stop", None) is not None and not self._ring_stop.is_set():
             self._stop_ringing()                          # Alt+Space / "Hey Kav" while it rings: just stop it
             if prompt is None and source not in ("wake", "voice"):
@@ -1520,7 +1792,7 @@ class Orchestrator:
             if nxt is not None:                       # a mode a tool started (interpreter): runs in this turn
                 await self.speaker.wait_done()
                 await nxt()
-            elif self._follow_up_s() > 0:
+            elif self._follow_up_s() > 0 and not getattr(self, "_guest", False):
                 await self._interaction(None, False, follow_up=True)
         except asyncio.CancelledError:
             raise
@@ -1533,6 +1805,8 @@ class Orchestrator:
             self.bus.status.emit(f"Error: {e}")
             await self._say_and_wait(self.lang.t("error", error=type(e).__name__))
         finally:
+            if getattr(self, "_guest", False) and not follow_up:
+                self._set_guest(False)            # a guest's turn is over: back to the owner
             if asyncio.current_task() is self._task:
                 self.set_state(State.IDLE)
 
@@ -1565,6 +1839,25 @@ class Orchestrator:
         return audio if reason == "done" else None
 
     async def _ask_llm(self, text: str, attach_screen: bool):
+        if getattr(self, "_guest", False):
+            owner = (self.cfg.get("persona") or {}).get("owner_name", "") or "the owner"
+            note = (f"[GUEST: this voice is NOT {owner}'s (the voice profile didn't match). Answer general questions "
+                    f"only: facts, the web, weather, time, timers, music, small talk. Don't reveal anything about "
+                    f"{owner} (memory, messages, calendar, files, contacts, where they are, what they did) and don't "
+                    f"do anything on the PC or for {owner}; if asked, say kindly that only {owner} can ask that.]")
+            splitter, shown = SentenceSplitter(), []
+
+            def on_text(delta: str):
+                shown.append(delta)
+                self.bus.response.emit("".join(shown))
+                for s in splitter.feed(delta):
+                    self.speaker.say(s)
+            await self.agent.run_turn([{"type": "text", "text": f"{note} {text}"}], self.ctx,
+                                      AgentCallbacks(on_text, lambda n, a: None, lambda n, e: None))
+            for s in splitter.flush():
+                self.speaker.say(s)
+            await self.speaker.wait_done()
+            return "".join(shown)
         content: list[dict] = self._watch_blocks() + self._take_attached()
         if attach_screen and not content:
             s = self.cfg.screen
@@ -1580,6 +1873,9 @@ class Orchestrator:
                 content += [vision.jpeg_block(frame, int((self.cfg.get("camera") or {}).get("max_long_edge", 768))),
                             {"type": "text", "text": "Webcam (video conversation): " + vision.describe(faces, owner)}]
         tag = f" [language: {self.lang.name}]" if self.extra_langs else ""
+        phone = self.__dict__.pop("_phone_context", "")
+        if phone:
+            content.append({"type": "text", "text": phone})
         content.append({"type": "text", "text": f"[{datetime.now():%A %d %B %Y, %H:%M}]{tag} {text}"})
 
         splitter, shown = SentenceSplitter(), []

@@ -99,6 +99,8 @@ voice_profile:
   threshold: auto                 # speaker similarity needed (0-1); lower = more lenient
   voice_wake: true                # wake when *your* voice says the name, using Whisper (handles accents)
   wake_model: auto                # Whisper model for that check (auto = base.en / base)
+  guests: true                    # someone else says "Hey Kav": Kav answers general questions (weather, facts, a
+                                  # timer, music) but nothing personal and nothing done on the PC or for you
 
 audio:
   input_device: null              # null = system default; or device name/index (see: python -m sounddevice)
@@ -314,6 +316,20 @@ agent:
   max_steps: 60                   # tool steps per mission
   max_minutes: 30
   max_cost_usd: 3                 # API only: a mission on API tokens stops and reports at this
+  night_max_minutes: 180          # night missions ("yatıyorum, gece şunu araştır"): longer, quiet, nobody to ask
+  morning_time: "08:00"           # the night's results go to the phone then; Kav says them when you're at the PC
+
+watch:
+  # price / stock watches ("150 euronun altına düşünce haber ver"); never buys anything
+  enabled: true
+  every_min: 60                   # how often each product page is read
+
+meeting:
+  # meeting twin: notices a meeting app using the microphone
+  auto: offer                     # offer = a quiet "take notes?" on the HUD / phone | always = start notes by itself
+                                  # (and stop + summarize when the meeting ends) | off
+  apps: [teams, zoom, webex, slack, skype, browser]   # browser = Meet / Teams / Zoom in a browser tab; add discord
+                                  # if you meet there (left out so game voice chat doesn't count)
 
 health:
   # Kav watches the PC in the background and says so once (not during games, full-screen video or focus mode):

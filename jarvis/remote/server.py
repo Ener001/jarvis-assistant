@@ -187,9 +187,13 @@ class RemoteServer:
             known = memory.prompt()
         except Exception:
             known = ""
+        try:
+            known += self.orch.shared_context() if hasattr(self.orch, "shared_context") else ""
+        except Exception:
+            log.debug("shared context failed", exc_info=True)
         info = {"type": "offline_config", "name": name, "lang": lang,
                 "model": str((cfg.remote or {}).get("offline_model") or "claude-haiku-5-5"),
-                "prompt": (base + ("\n\n" + known if known else ""))[:12000],
+                "prompt": (base + ("\n\n" + known if known else ""))[:16000],
                 "synced": datetime.now().strftime("%Y-%m-%d %H:%M")}
         if with_key:
             info["key"] = os.environ.get("ANTHROPIC_API_KEY", "")
@@ -321,6 +325,17 @@ class RemoteServer:
                 return
             log.info("offline mode set up on the phone")
             client.send_event(**info)
+        elif t == "offline_history":                   # what you talked about with the phone while the PC was off
+            items = [{"at": str(i.get("at", ""))[:20], "q": str(i.get("q", ""))[:2000], "a": str(i.get("a", ""))[:3000]}
+                     for i in (m.get("items") or []) if isinstance(i, dict)][:30]
+            if items:
+                o.phone_history(items)
+        elif t == "mission_ctl":                       # pause / resume / stop the agent's mission from the phone
+            ms = o.ctx.extra.get("mission")
+            act = str(m.get("action", ""))
+            if ms is not None and act in ("pause", "resume", "stop"):
+                getattr(ms, act)()
+                ms._show()
         elif t == "offline_sync":                      # refresh what the phone knows (no key)
             client.send_event(**self._offline_info(with_key=False))
         elif t == "offline_tasks":                     # asked on the phone while the PC was off

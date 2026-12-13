@@ -123,6 +123,8 @@ function connect() {
     if (offline) { offline = false; OFF.sleep(); setState("idle"); toast("The PC is back — Kav runs on the PC again"); }
     updateButtons();
     if (OFF.configured()) send({ type: "offline_sync" });   // what Kav knows about you, for the next time
+    const talked = OFF.offlineLog ? OFF.offlineLog() : [];
+    if (talked.length) { send({ type: "offline_history", items: talked }); OFF.clearLog(); }   // one memory
     if (localStorage.getItem("kav_standby") === "1" && !inCall && ctx && ctx.state === "running") startCall(true);
     if (listen !== null) send({ type: "listen_calls", on: listen !== "0" });
     if (camStream) sendCamState();                 // reconnected while the camera is on
@@ -210,6 +212,24 @@ function locateNow() {
                                            { enableHighAccuracy: true, maximumAge: 15000, timeout: 8000 });
 }
 
+// ---------------------------------------------------------------- the agent's mission, live (same as the PC's HUD)
+function showMission(ev) {
+  const box = $("mission");
+  const over = ["done", "failed", "stopped"].includes(ev.status);
+  box.style.display = "block";
+  $("missionGoal").textContent = (ev.night ? "🌙 " : "🤖 ") + (ev.goal || "");
+  const list = $("missionRows"); list.textContent = "";
+  for (const r of ev.rows || []) { const d = document.createElement("div"); d.textContent = r; list.appendChild(d); }
+  $("missionState").textContent = ev.status || "";
+  $("missionPause").textContent = ev.status === "paused" ? "▶ Devam" : "⏸ Duraklat";
+  $("missionPause").style.display = over ? "none" : "";
+  $("missionStop").style.display = over ? "none" : "";
+  if (over) setTimeout(() => { box.style.display = "none"; }, 60000);
+}
+$("missionPause").onclick = () => send({ type: "mission_ctl", action: $("missionPause").textContent.includes("Devam") ? "resume" : "pause" });
+$("missionStop").onclick = () => { if (confirm("Görevi durdurayım mı?")) send({ type: "mission_ctl", action: "stop" }); };
+$("missionHide").onclick = () => { $("mission").style.display = "none"; };
+
 function onEvent(ev) {
   switch (ev.type) {
     case "locate": locateNow(); break;
@@ -235,6 +255,7 @@ function onEvent(ev) {
     case "confirm_request": $("confirmText").textContent = ev.text; $("confirm").style.display = "block"; break;
     case "confirm_done": $("confirm").style.display = "none"; break;
     case "notify": toast(`${ev.title}: ${ev.text}`, 4000); break;
+    case "mission": showMission(ev); break;
     case "reminder": remindPhone(ev.text); break;
     case "stop_audio": stopPlayback(); break;
     case "security_alert": {

@@ -6,7 +6,7 @@
 // offered to the PC when it's back.
 
 (function () {
-  const STORE = "kav_offline", TASKS = "kav_deferred";
+  const STORE = "kav_offline", TASKS = "kav_deferred", LOG = "kav_offline_log";
   const API = "https://api.anthropic.com/v1/messages";
   let cfg = null, ui = null, history = [], busy = false, abort = null;
   let rec = null, recWant = null, wakeOn = false, timers = [];
@@ -100,6 +100,7 @@
     timers.push({ id, due, label });
     return { ok: true, rings_at: new Date(due).toLocaleTimeString(), note: "rings only while the Kav app stays open" };
   }
+  function offlineLog() { try { return JSON.parse(localStorage.getItem(LOG) || "[]"); } catch (_) { return []; } }
   function deferred() { try { return JSON.parse(localStorage.getItem(TASKS) || "[]"); } catch (_) { return []; } }
   function clearDeferred() { localStorage.removeItem(TASKS); }
 
@@ -193,6 +194,10 @@
       }
       if (!answer) answer = T("Done.", "Tamam.");
       busy = false;
+      try {                                     // the PC gets this conversation when it's back (one memory)
+        const l = offlineLog(); l.push({ at: new Date().toISOString().slice(0, 16).replace("T", " "), q: text, a: answer });
+        localStorage.setItem(LOG, JSON.stringify(l.slice(-30)));
+      } catch (_) {}
       speak(answer);
     } catch (e) {
       busy = false; ui.status("");
@@ -332,7 +337,7 @@
   window.KavOffline = {
     configured: () => !!(cfg && cfg.key), info: () => cfg && { model: cfg.model, synced: cfg.synced, name: cfg.name },
     setConfig, clear, attach: (hooks) => { ui = hooks; }, ask, listen, stop, speak, stopSpeak, wake,
-    deferred, clearDeferred, busy: () => busy || !!rec || speaking(), canListen: () => !!SR,
+    deferred, clearDeferred, offlineLog, clearLog: () => localStorage.removeItem(LOG), busy: () => busy || !!rec || speaking(), canListen: () => !!SR,
     sleep: () => { stop(); stopRec(); },
     // callbacks from the Android app
     _spoken: () => { const f = nativeTalk; nativeTalk = null; if (f) f(); },

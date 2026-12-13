@@ -125,7 +125,19 @@ class VoiceWake:
             try:
                 score = self.vp.score(audio) if check_voice else 1.0
                 if score < self.vp.threshold:
-                    log.debug("burst ignored: speaker score %.2f", score)
+                    guest = getattr(self, "on_guest", None)
+                    # others talking in the room: only short bursts ("Hey Kav, ...") and not too often, so Whisper
+                    # doesn't run on every conversation around the PC
+                    import time as _t
+                    if guest is None or len(audio) > 16000 * 4 or _t.monotonic() - getattr(self, "_guest_t", 0) < 2:
+                        log.debug("burst ignored: speaker score %.2f", score)
+                        continue
+                    self._guest_t = _t.monotonic()
+                    text = self.transcribe(audio)
+                    found, rest = find_name(text, self.names)
+                    if found:
+                        log.info("the name from another voice (speaker %.2f): guest", score)
+                        guest(rest if len(rest.split()) >= 2 else None, audio)
                     continue
                 text = self.transcribe(audio)
                 found, rest = find_name(text, self.names)

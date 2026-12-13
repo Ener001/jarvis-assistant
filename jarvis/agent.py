@@ -63,6 +63,17 @@ How you work:
 8. End with finish: `spoken` = 1-3 plain sentences {assistant} says aloud (the outcome, anything {owner} must still
    do); `report` = the full result in markdown (what was done, findings / table, links, anything left open)."""
 
+NIGHT = """
+
+NIGHT MISSION: {owner} gave you this before going to sleep and reads the result in the morning. Nobody is there to
+answer: ask_user, checkpoint and hand_to_user don't reach anyone tonight. So:
+- Where a choice is {owner}'s, take the most sensible option yourself and write the assumption into the report.
+- Do everything that only reads, researches, compares, drafts or prepares. Anything that would need a checkpoint
+  (send, buy, book, submit...) or {owner}'s own input (passwords, codes): DON'T do it; prepare it as far as
+  possible (links, filled-in details, the exact next click) and list it under "## Waiting for your OK" in the report.
+- Take your time and be thorough: this is the morning briefing. `spoken` is what {assistant} says when {owner} wakes
+  up (2-3 warm, plain sentences: the outcome and what needs their OK)."""
+
 AGENT_TOOLS = [
     {"name": "update_plan", "description": "Set / update the visible plan.",
      "input_schema": {"type": "object", "properties": {
@@ -95,6 +106,15 @@ def _clean(s) -> str:
     return s
 
 
+def _keep_awake(on: bool):
+    """A night mission keeps the PC from sleeping (the screen may still turn off) until it's done."""
+    try:
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except Exception:
+        pass
+
+
 def _idle_s() -> float:
     class L(ctypes.Structure):
         _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
@@ -105,8 +125,9 @@ def _idle_s() -> float:
 
 
 class Mission:
-    def __init__(self, orch, goal: str):
-        self.orch, self.goal = orch, goal
+    def __init__(self, orch, goal: str, night: bool = False):
+        self.orch, self.goal, self.night = orch, goal, night
+        self.waiting_ok: list[str] = []                # night: steps left for the user's OK in the morning
         self.id = time.strftime("%Y%m%d-%H%M%S")
         self.status = "starting"                       # running / waiting / paused / done / failed / stopped
         self.plan: list[str] = []
@@ -157,7 +178,10 @@ class Mission:
         client = getattr(srv, "client", None)
         if client is not None:
             try:
-                client.send_event(type="notify", title="Agent", text=self.summary()[:300])
+                client.send_event(type="mission", goal=self.goal[:120], rows=[r["label"] for r in rows],
+                                  status=self.status, night=self.night, summary=self.summary()[:300])
+                if not self.night:
+                    client.send_event(type="notify", title="Agent", text=self.summary()[:300])
             except Exception:
                 pass
 
@@ -211,8 +235,11 @@ class Mission:
         tr = o.lang.stt_language == "tr"
         system = SYSTEM.format(assistant=cfg.assistant_name, owner=owner, now=time.strftime("%A %d %B %Y, %H:%M"),
                                language="Turkish" if tr else "English", memory=memory.prompt()[:3000] or "(nothing)")
-        self.max_steps = int(acfg.get("max_steps", 60))
-        self.max_min = float(acfg.get("max_minutes", 30))
+        if self.night:
+            system += NIGHT.format(assistant=cfg.assistant_name, owner=owner)
+            _keep_awake(True)
+        self.max_steps = int(acfg.get("max_steps", 60)) * (2 if self.night else 1)
+        self.max_min = float(acfg.get("night_max_minutes", 180) if self.night else acfg.get("max_minutes", 30))
         prompt = f"Mission from {owner}: {self.goal}"
         self.status = "running"
         self._show()
@@ -242,6 +269,8 @@ class Mission:
             log.exception("agent mission failed")
             self.status, self.spoken = "failed", (f"Görev yarıda kaldı: {e}" if tr else f"The mission failed: {e}")[:200]
         finally:
+            if self.night:
+                _keep_awake(False)
             if self.status in ("running", "waiting", "paused", "starting"):
                 self.status = "failed"
                 self.spoken = self.spoken or ("Görev bir sonuca varmadan bitti." if tr else "The mission ended without a result.")
@@ -428,6 +457,16 @@ class Mission:
             self.note = _clean(args.get("note"))
             self._show()
             return "Plan shown.", False
+        if self.night and name in ("ask_user", "checkpoint", "hand_to_user"):
+            what = str(args.get("question") or args.get("action") or args.get("what") or "")
+            if name == "ask_user":
+                self.log.append(f"(night) would have asked: {what}")
+                return ("Nobody can answer tonight: pick the most sensible option yourself, note the assumption "
+                        "for the report, and go on."), False
+            self.waiting_ok.append(what[:300])
+            self.log.append(f"(night) left for the morning: {what}")
+            return ("NOT TONIGHT: don't do this step. Prepare everything up to it and list it under "
+                    "'## Waiting for your OK' in the report, then go on with the rest."), False
         if name == "ask_user":
             q = str(args.get("question", "")).strip()
             ch = [str(c) for c in args.get("choices") or []]
@@ -476,7 +515,10 @@ class Mission:
             (REPORTS / f"{self.id}.md").write_text(
                 f"# {self.goal}\n\nStatus: {self.status} · {self.steps} actions · "
                 f"{(time.time() - self.started) / 60:.0f} min · {self.usage()}\n\n## Plan\n{plan}\n\n"
-                f"## Result\n{self.report or self.spoken}\n\n## Steps\n" + "\n".join(f"- {x}" for x in self.log),
+                f"## Result\n{self.report or self.spoken}\n\n"
+                + ("## Waiting for your OK\n" + "\n".join(f"- {w}" for w in self.waiting_ok) + "\n\n"
+                   if self.waiting_ok and "Waiting for your OK" not in (self.report or "") else "")
+                + "## Steps\n" + "\n".join(f"- {x}" for x in self.log),
                 encoding="utf-8")
         except Exception:
             log.debug("couldn't save the agent report", exc_info=True)

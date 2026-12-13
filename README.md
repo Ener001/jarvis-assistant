@@ -165,6 +165,25 @@ microphone when the screen locks (the call screen keeps the screen awake).
   you ("devam" when done). Pages can't give it orders. Ends with a spoken summary and a full report
   (data/agent/). It runs on your Claude subscription usage when Kav does (Claude Pro, no API cost; it asks
   before switching to paid API tokens if the usage runs out). Step / time limits in `agent:`.
+- **Night agent** ("yatıyorum, gece şu 3 laptopu karşılaştır"): a mission for the night. It runs quietly (the PC
+  stays awake until it's done), never wakes you or asks: it takes the sensible option and notes it, and leaves
+  anything that would need your OK (send, buy, book) prepared for the morning. At `agent.morning_time` the results go
+  to the phone, and when you sit down at the PC Kav says good morning and gives the briefing ("gece ne yaptın?" any
+  time). Several night missions queue up.
+- **Price and stock watch** ("bu kulaklık 150 euronun altına düşünce haber ver", "PS5 stoğa girince söyle"): Kav
+  reads the product page about every hour (the shop's product data, or a small model reading the page) and tells
+  you on the phone and the PC when it drops / is back in stock, once per drop. It never buys. `watch:`.
+- **Meeting twin**: when Teams / Zoom / Meet starts using the microphone, Kav quietly offers to take notes (or just
+  does, `meeting.auto: always`). While it records, it flags on the HUD / phone when your name comes up, answers
+  "benden ne istediler?" from the live transcript, and when the meeting ends writes the summary, your to-dos and a
+  follow-up e-mail draft (sent only if you say so). Game voice chat (Discord) doesn't count unless you add it.
+- **Voice signature**: with your voice profile, someone else saying "Hey Kav" gets a guest: general questions,
+  weather, a timer, music; nothing about you (memory, messages, calendar, files, where you are) and nothing done on
+  the PC or in your name. `voice_profile.guests: false` = other voices are ignored completely, as before.
+- **One Kav, PC and phone**: the phone's own Kav (PC off) knows where you left off on the PC, the running mission,
+  the night results, your price watches and what's scheduled; what you talk about with it comes back to the PC when
+  it's on again (history, second brain, and the next conversation). The agent's mission shows live on the phone
+  with pause / stop.
 - **Second brain** ("geçen ay ev sahibine ne yazmıştım?", "sözleşmede fesih süresi kaç gün?"): your documents,
   Kav's meeting and research notes and the WhatsApp messages it saw, in a local index; Kav searches it in several
   words and languages and says which file / date the answer came from. Cloud-only OneDrive files are never

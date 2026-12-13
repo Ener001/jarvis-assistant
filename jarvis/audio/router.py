@@ -139,6 +139,8 @@ class AudioRouter:
         self.on_wake: Callable[[], None] | None = None
         self.on_burst: Callable[[np.ndarray], None] | None = None   # short speech bursts while idle
         self.on_voice: Callable[[], None] | None = None   # speech started while idle (phone calls)
+        self.on_guest_wake: Callable[[], None] | None = None   # the wake word in another voice (guest mode)
+        self.guest_listen = False             # a guest's turn: record without the voice profile filter
         self.external = False                 # True during a phone call: frames come from push_external()
         self.standby = False                  # phone standby: only the wake word starts a turn
         self._vad_run = 0
@@ -220,7 +222,7 @@ class AudioRouter:
         """Start recording one utterance; `done(reason, audio)` is called from the worker thread."""
         with self._lock:
             self._recorder = UtteranceRecorder(self._noise, silence_ms, max_s, timeout_s, list(self._preroll),
-                                               None if self.external else self.voiceprint)
+                                               None if self.external or self.guest_listen else self.voiceprint)
             self._rec_done = done
             self._mode = self.MODE_RECORD
 
@@ -288,6 +290,10 @@ class AudioRouter:
                         self._burst, self._burst_quiet = [], 0
                         if self.on_wake:
                             self.on_wake()
+                        return
+                    if self.on_guest_wake is not None:
+                        self._burst, self._burst_quiet = [], 0
+                        self.on_guest_wake()
                         return
                     log.info("wake word from another voice ignored")
                 else:
