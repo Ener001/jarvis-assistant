@@ -360,7 +360,7 @@ def main():
         voice_actions[v_key] = a
     saved_voice = saved_voice if saved_voice in voice_actions else ""
     voice_actions[saved_voice].setChecked(True)
-    orch.set_voice(saved_voice)
+    orch.set_voice(saved_voice, preview=False)
     female_on = settings.value("female_voice", False, type=bool)
     female_action = QAction("Female voice", menu, checkable=True, checked=female_on)
     female_action.toggled.connect(lambda on: (orch.set_female_voice(on), settings.setValue("female_voice", on)))

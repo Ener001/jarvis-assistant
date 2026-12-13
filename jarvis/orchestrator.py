@@ -970,18 +970,41 @@ class Orchestrator:
         """tr / en = always that language (no "Türkçe mi, İngilizce mi?"), auto = detect what you speak."""
         if mode not in (*self.langs, "auto", "ask"):
             return
+        changed = mode != self.language_mode and mode in self.langs and \
+            getattr(getattr(self, "lang", None), "stt_language", mode) != mode
         self.language_mode = mode
+        if changed and hasattr(self, "agent"):           # a new language: the old turns would pull the other way
+            self._call(self.agent.reset)
         if mode in self.langs and hasattr(self, "speaker"):
             self._call(lambda: self._set_conv_lang(mode))
         log.info("language: %s", mode)
 
-    def set_voice(self, choice: str):
+    def set_voice(self, choice: str, preview: bool = True):
         """The voice picked in the menu ("" = as config.yaml says, "own" = the cloned voice, or an Edge voice);
-        applied right away."""
+        applied right away, then a short sample in it (so you hear that it changed)."""
+        changed = getattr(self, "voice_choice", None) != (choice or "")
         self.voice_choice = choice or ""
         log.info("voice: %s", choice or "as in config.yaml")
         if hasattr(self, "speaker"):
-            self._call(lambda: asyncio.ensure_future(self._apply_voice()))
+            async def go():
+                await self._apply_voice()
+                if preview and changed:
+                    await self._voice_preview()
+            self._call(lambda: asyncio.ensure_future(go()))
+
+    async def _voice_preview(self):
+        from .speech.tts import XttsTTS
+        tts = self.speaker.tts
+        first = tts.engines.get(tts.language) if hasattr(tts, "engines") else tts
+        first = first or (next(iter(tts.engines.values())) if hasattr(tts, "engines") else tts)
+        if isinstance(first, XttsTTS):                   # the cloned voice: wait until it's loaded (not the fallback)
+            for _ in range(80):
+                if first._ready:
+                    break
+                await asyncio.sleep(0.5)
+        log.info("voice now: %s", type(first).__name__ + (f" ({getattr(first, 'voice', '')})" if hasattr(first, "voice") else ""))
+        if self.state == State.IDLE and not getattr(self, "silent", False):
+            self.speaker.say("Sesim artık böyle." if self.lang.stt_language == "tr" else "This is how I sound now.")
 
     def _make_voice(self, female: bool):
         from .speech import make_tts_choice
@@ -1882,6 +1905,8 @@ class Orchestrator:
             self._prompt_lang = None
             if self.extra_langs:
                 switch = self._language_switch(text)
+                if switch and switch != self.lang.stt_language:
+                    self.agent.reset()                     # "switch to English": the Turkish turns would pull back
                 if switch and self.language_mode in self.langs and switch != self.language_mode:
                     self.language_mode = switch            # fixed language: "speak English" changes it
                     self.bus.language_changed.emit(switch)
@@ -2000,7 +2025,9 @@ class Orchestrator:
                 owner = (self.cfg.get("persona") or {}).get("owner_name", "")
                 content += [vision.jpeg_block(frame, int((self.cfg.get("camera") or {}).get("max_long_edge", 768))),
                             {"type": "text", "text": "Webcam (video conversation): " + vision.describe(faces, owner)}]
-        tag = f" [language: {self.lang.name}]" if self.extra_langs else ""
+        # the answer's language, said plainly: a bare "[language: English]" tag lost against a long Turkish
+        # conversation ("how are you" got a Turkish answer after switching to English)
+        tag = (f" [spoken in {self.lang.name}: reply in {self.lang.name} only]" if self.extra_langs else "")
         length = getattr(self, "reply_length", "normal")
         if length == "short":
             tag += " [reply: one short sentence unless I ask for more]"

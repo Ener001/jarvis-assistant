@@ -507,10 +507,49 @@ def _comm_default_is(wanted: str) -> bool:
         return False
 
 
+def _current_mic(btn) -> str:
+    """The microphone WhatsApp has selected. Its button often has no name of its own (the device name is a text
+    inside it), so: the button's name, else the first name inside it, else the name that follows the
+    "Microphone" label on the settings page."""
+    try:
+        t = (btn.window_text() or "").strip()
+        if t:
+            return t
+    except Exception:
+        pass
+    try:
+        inner = [n for n in _names(btn) if n.strip() and n.strip().lower() not in _MIC_LABEL]
+        if inner:
+            return inner[0].strip()
+    except Exception:
+        pass
+    try:
+        names = _names(_main_window())
+        for i, n in enumerate(names[:-1]):
+            if n.strip().lower() in _MIC_LABEL:
+                return names[i + 1].strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
     from pywinauto.keyboard import send_keys
     btn = _open_av_settings()
-    previous = (btn.window_text() or "").strip()
+    # the microphone button, checked by the page's own order (the name right after "Microphone"): finding it by
+    # position alone picked the speaker button when the window was maximized, and then "CABLE Output" wasn't
+    # in that (speaker) list although WhatsApp already used it
+    try:
+        names = _names(_main_window())
+        after = next((names[i + 1].strip() for i, n in enumerate(names[:-1]) if n.strip().lower() in _MIC_LABEL), "")
+        if after and after != (btn.window_text() or "").strip():
+            real = _find(_main_window(), "Button", lambda n: n.strip() == after)
+            if real is not None:
+                log.info("WhatsApp microphone button: %r (not %r)", after, btn.window_text())
+                btn = real
+    except Exception:
+        log.debug("checking the microphone button failed", exc_info=True)
+    previous = _current_mic(btn)
     match = lambda t: _mic_matches(t, wanted, exact)                                # noqa: E731
     already = match(previous) or (_DEFAULT_ITEM.match(previous or "") and "communications" in previous.lower()
                                   and not exact and _comm_default_is(wanted))
@@ -520,7 +559,11 @@ def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
         option = None
         for _ in range(2):                         # the list can take a moment to fill in
             for win in _windows():
-                option = _find(win, "ListItem", match)
+                for ct in ("ListItem", "MenuItem", "RadioButton", "Button"):   # WhatsApp versions differ
+                    option = next((o for o in _find_all(win, ct, match)
+                                   if not (ct == "Button" and o.rectangle() == btn.rectangle())), None)
+                    if option is not None:
+                        break
                 if option is not None:
                     break
             if option is not None:
@@ -540,7 +583,7 @@ def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
         now = ""
         try:                                        # check that it took
             b2 = _mic_button(_main_window())
-            now = (b2.window_text() or "").strip() if b2 is not None else ""
+            now = _current_mic(b2) if b2 is not None else ""
         except Exception:
             pass
         if now and not match(now):
