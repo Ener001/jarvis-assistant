@@ -414,9 +414,11 @@ class Mission:
                 messages.append({"role": "user", "content": f"[The {over} limit is reached. Call finish now with "
                                                             f"what you have and what is left.]"})
             _trim_images(messages, keep=2)
+            # cache: each step resends the same instructions, tools and earlier steps (billed at ~1/10 when cached)
             async with client.messages.stream(model=model, max_tokens=16000, system=system, messages=messages,
                                               tools=tools, thinking={"type": "adaptive"},
-                                              output_config={"effort": acfg.get("effort", "high")}) as stream:
+                                              output_config={"effort": acfg.get("effort", "high")},
+                                              cache_control={"type": "ephemeral"}) as stream:
                 msg = await stream.get_final_message()
             self.cost += estimate_cost(model, msg.usage)
             u = msg.usage

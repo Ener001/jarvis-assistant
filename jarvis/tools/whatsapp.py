@@ -467,29 +467,86 @@ def set_whatsapp_mic(wanted: str, exact: bool = False) -> str:
         return _set_whatsapp_mic(wanted, exact)
 
 
+_DEFAULT_PREFIX = re.compile(r"^(default|communications|standaard|communicatie|varsayılan|iletişim)\s*-\s*", re.I)
+_DEFAULT_ITEM = re.compile(r"^(default|standaard|varsayılan)\b", re.I)
+
+
+def _mic_core(name: str) -> str:
+    """The device itself, however WhatsApp / Windows label it: 'Default - Microfoonmatrix (Intel® Smart…)',
+    'microfoonmatrix (intel® smart sound technology for d', 'CABLE Output (VB-Audio Virtual Cable)' -> 'microfoonmatrix',
+    'cable output'. WhatsApp cuts long names short and shows the default device under another label."""
+    n = _DEFAULT_PREFIX.sub("", (name or "").strip()).lower()
+    n = re.sub(r"\s*\(.*$", "", n)                  # the driver part in brackets (often cut short)
+    return re.sub(r"\s+", " ", n).strip()
+
+
+def _mic_matches(label: str, wanted: str, exact: bool) -> bool:
+    lab, want = (label or "").strip(), (wanted or "").strip()
+    if not lab or not want:
+        return False
+    if lab == want or (len(lab) > 20 and lab[:40] == want[:40]):
+        return True
+    lc, wc = _mic_core(lab), _mic_core(want)
+    if not wc:
+        return False
+    if exact:   # restoring the user's own: the same device (name core), or "default" for a "Default - …" choice
+        plain_default = bool(_DEFAULT_ITEM.match(lab)) and "communication" not in lab.lower() and \
+            lc in ("", wc, "default", "standaard", "varsayılan")
+        return lc == wc or (bool(_DEFAULT_PREFIX.match(want)) and plain_default) or \
+            (len(lc) > 12 and (lc.startswith(wc) or wc.startswith(lc)))
+    return wc in lab.lower()
+
+
+def _comm_default_is(wanted: str) -> bool:
+    """WhatsApp set to 'Default communications device' and that device (Windows) is the wanted one?"""
+    try:
+        from ..audio import devices
+        found = devices.find(wanted, capture=True)
+        return found is not None and devices.get_default(devices.CAPTURE, devices.COMMUNICATIONS) == found[0]
+    except Exception:
+        return False
+
+
 def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
     from pywinauto.keyboard import send_keys
     btn = _open_av_settings()
     previous = (btn.window_text() or "").strip()
-    if exact:   # restoring: same label (WhatsApp may cut long names short, so compare the start)
-        match = lambda t: t == wanted or (len(t) > 20 and t[:40] == wanted[:40])   # noqa: E731
-    else:
-        match = lambda t: wanted.lower() in t.lower()                              # noqa: E731
-    if not match(previous):
+    match = lambda t: _mic_matches(t, wanted, exact)                                # noqa: E731
+    already = match(previous) or (_DEFAULT_ITEM.match(previous or "") and "communications" in previous.lower()
+                                  and not exact and _comm_default_is(wanted))
+    if not already:
         _press(btn)
         time.sleep(1.2)
         option = None
-        for win in _windows():
-            option = _find(win, "ListItem", match)
+        for _ in range(2):                         # the list can take a moment to fill in
+            for win in _windows():
+                option = _find(win, "ListItem", match)
+                if option is not None:
+                    break
             if option is not None:
                 break
+            time.sleep(0.8)
         if option is None:
+            names = []
+            for win in _windows():
+                names += [n for n in _names(win) if len(n) < 90][:40]
             with _Ghost(_main_window()):
                 send_keys("{ESC}")
+            log.warning("WhatsApp microphone %r not in its list; it offers: %s", wanted,
+                        " | ".join(n for n in names if "microphone" not in n.lower())[:400])
             raise ToolError(f"WhatsApp has no microphone called '{wanted}'.")
         _press(option)
         time.sleep(0.8)
-        log.info("WhatsApp microphone: %r -> %r", previous, wanted)
+        now = ""
+        try:                                        # check that it took
+            b2 = _mic_button(_main_window())
+            now = (b2.window_text() or "").strip() if b2 is not None else ""
+        except Exception:
+            pass
+        if now and not match(now):
+            log.warning("WhatsApp microphone still shows %r after choosing %r", now, wanted)
+            raise ToolError(f"WhatsApp didn't switch its microphone to '{wanted}' (it shows '{now}').")
+        log.info("WhatsApp microphone: %r -> %r%s", previous, wanted, "" if now else " (not re-read)")
     _click_named(_main_window(), _CHATS_BTN)          # back to the chat list
     time.sleep(0.8)
     return previous

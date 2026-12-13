@@ -146,6 +146,7 @@ def main():
     # --- HUD panels (right edge of the screen; click-through; hide with the menu, the hotkey or by voice)
     from .ui.hud import Hud
     hud = Hud(cfg, orch)
+    orch.hud = hud                                       # the phone's video call HUD reads weather / GPU from it
     hud.on_edit = lambda: typebox.open(window)          # "Edit" on the approval card: type what to do instead
     orch.hud_card = hud.card_requested.emit             # show_card tool (any thread -> Qt thread)
     hud_keys = next((h["keys"] for h in hotkeys if h.get("action") == "hud"), "")
@@ -223,7 +224,7 @@ def main():
 
     # --- video conversation (webcam): tray toggle, voice ("görüntülü konuşalım"), preview window
     from .ui.video import VideoWindow
-    video_win = VideoWindow(orch, (cfg.get("persona") or {}).get("owner_name", ""))
+    video_win = VideoWindow(orch, (cfg.get("persona") or {}).get("owner_name", ""), hud=hud)
     video_action = QAction("Video conversation (camera)", menu, checkable=True, checked=False)
     video_action.toggled.connect(orch.set_video)
 
@@ -345,6 +346,21 @@ def main():
         a.setActionGroup(modes)
         a.triggered.connect(lambda _=False, k=m_key: orch.set_mode(k))
         mode_actions[m_key] = a
+    from .speech import VOICE_CHOICES, own_voice_ready
+    voices = QActionGroup(menu)
+    voices.setExclusive(True)
+    voice_actions = {}
+    saved_voice = settings.value("voice", "own" if cfg.tts.engine == "xtts" else "", type=str)
+    for v_key, v_text in VOICE_CHOICES:
+        if v_key == "own" and not own_voice_ready(cfg):
+            continue
+        a = QAction(v_text, menu, checkable=True)
+        a.setActionGroup(voices)
+        a.triggered.connect(lambda _=False, k=v_key: (orch.set_voice(k), settings.setValue("voice", k)))
+        voice_actions[v_key] = a
+    saved_voice = saved_voice if saved_voice in voice_actions else ""
+    voice_actions[saved_voice].setChecked(True)
+    orch.set_voice(saved_voice)
     female_on = settings.value("female_voice", False, type=bool)
     female_action = QAction("Female voice", menu, checkable=True, checked=female_on)
     female_action.toggled.connect(lambda on: (orch.set_female_voice(on), settings.setValue("female_voice", on)))
@@ -463,6 +479,45 @@ def main():
     nice.item(mode_actions["private"], "", "", "No butler manners, no lectures, plays along with roleplay; "
                                                     "PC actions run without asking (the block list still applies)")
     nice.item(female_action, "", "", "Use a female voice in every mode")
+    voice_menu = nice.submenu(f"{cfg.assistant_name}'s voice", "", "How it sounds: its own cloned voice or a ready-made "
+                                                                   "one; changes at once")
+    for a in voice_actions.values():
+        voice_menu.addAction(a)
+    # settings: each a choice, applied at once and remembered (QSettings); the phone mirrors them
+    tr_ = orch.lang.stt_language == "tr"
+    L_ = (lambda t, e: t if tr_ else e)                                                          # noqa: E731
+    setting_rows = [
+        ("speech_rate", L_("Konuşma hızı", "Speaking speed"), "normal",
+         [("slow", L_("Yavaş", "Slow")), ("normal", L_("Normal", "Normal")), ("fast", L_("Hızlı", "Fast"))]),
+        ("reply_length", L_("Cevap uzunluğu", "Answer length"), "normal",
+         [("short", L_("Kısa", "Short")), ("normal", L_("Normal", "Normal")), ("detailed", L_("Detaylı", "Detailed"))]),
+        ("persona_style", L_("Kişilik tarzı", "Personality style"),
+         str(((cfg.get("persona") or {}) if isinstance(cfg.get("persona"), dict) else {}).get("style", "classic")),
+         [("classic", L_("Klasik", "Classic")), ("butler", L_("Uşak (Jarvis)", "Butler (Jarvis)")),
+          ("friend", L_("Arkadaş", "Friend")), ("professional", L_("Profesyonel", "Professional"))]),
+        ("follow_up", L_("Cevaptan sonra dinleme", "Keep listening after"), str(int(cfg.audio.get("follow_up_s", 8) or 0)),
+         [("0", L_("Kapalı", "Off")), ("5", "5 s"), ("8", "8 s"), ("15", "15 s")]),
+        ("meeting_auto", L_("Toplantı notu", "Meeting notes"), str((cfg.get("meeting") or {}).get("auto", "offer")),
+         [("offer", L_("Teklif et", "Offer")), ("always", L_("Otomatik başlat", "Start by itself")),
+          ("off", L_("Kapalı", "Off"))]),
+    ]
+    settings_menu = nice.submenu(L_("Ayarlar", "Settings"), "config", L_("Hız, cevap uzunluğu, kişilik, dinleme, "
+                                                                        "toplantı; hemen uygulanır",
+                                                                        "Speed, answer length, personality, listening, "
+                                                                        "meetings; applied at once"))
+    for s_key, s_title, s_default, s_opts in setting_rows:
+        sm = settings_menu.addMenu(s_title)
+        grp = QActionGroup(sm)
+        grp.setExclusive(True)
+        saved_v = settings.value("set_" + s_key, s_default, type=str)
+        if saved_v not in [o for o, _ in s_opts]:
+            saved_v = s_default if s_default in [o for o, _ in s_opts] else s_opts[0][0]
+        for o_key, o_text in s_opts:
+            a = QAction(o_text, sm, checkable=True, checked=(o_key == saved_v))
+            a.setActionGroup(grp)
+            a.triggered.connect(lambda _=False, k=s_key, v=o_key: (orch.apply_setting(k, v), settings.setValue("set_" + k, v)))
+            sm.addAction(a)
+        orch.apply_setting(s_key, saved_v)
     brain_menu = nice.submenu("Brain", "", "Fast is ~40x cheaper than Smart and enough for everyday commands")
     for a in brain_actions.values():
         brain_menu.addAction(a)

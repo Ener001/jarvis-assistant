@@ -12,6 +12,7 @@ _HALLUCINATIONS = {"thank you.", "thanks for watching!", "thank you for watching
                    "altyazı m.k.", "izlediğiniz için teşekkürler."}
 
 
+BEAM = 5                # beam size: 5 measured a little more exact than 1 at the same speed (turbo, GPU)
 _dll_dirs_done = False
 _cuda_libs = False      # NVIDIA's cuBLAS / cuDNN wheels are installed
 
@@ -93,7 +94,7 @@ class WhisperSTT:
         self.last_language = language
         from . import vocab
         segments, _ = self.model.transcribe(
-            samples, language=language, beam_size=1, vad_filter=True,
+            samples, language=language, beam_size=BEAM, vad_filter=True,
             condition_on_previous_text=False, initial_prompt=f"{self.hint}.",
             hotwords=vocab.hotwords(language),          # the user's own words, from voice training
         )

@@ -67,20 +67,31 @@ pro:
 
 stt:
   engine: faster_whisper
-  model: auto                     # auto = language pack default (small.en for English). tiny/base/small/medium/large-v3
+  model: auto                     # auto = language pack default (small / small.en). With an NVIDIA GPU, large-v3-turbo
+                                  # is far more exact (Turkish word errors 27.8% -> 14.1% in our test; ~1.6 GB download)
   device: auto                    # auto | cpu | cuda
   compute_type: auto              # auto | int8 | float16 | int8_float16
 
 tts:
   # female voice (tray "Female voice", and always in girlfriend mode); per language, Edge voice names
   female_voices: {en: en-US-AvaMultilingualNeural, tr: tr-TR-EmelNeural}
-  engine: edge                    # edge (free, online) | elevenlabs (API key in .env)
+  engine: edge                    # edge (free, online) | elevenlabs (API key in .env) | xtts (Kav's own voice,
+                                  # cloned from a sample, on this PC's GPU: see xtts below)
   voice: auto                     # auto = language pack default (en-GB-RyanNeural)
   voices: {}                      # per language, e.g. {en: en-US-AndrewMultilingualNeural, tr: tr-TR-EmelNeural}
   rate: "+6%"
   elevenlabs:
     voice_id: JBFqnCBsd6RMkjVDRZzb
     model_id: eleven_flash_v2_5
+  xtts:
+    # engine: xtts = a voice cloned from ~20 s of someone's speech (with their consent), XTTS-v2 on this PC.
+    # Setup: a separate Python env with PyTorch + coqui-tts (python below), the sample in reference. The model
+    # (Coqui Public Model License: non-commercial use only) downloads once into data/voice/xtts_v2.
+    python: auto                  # auto = ~/venvs/kavtts/Scripts/python.exe
+    reference: data/voice/reference.wav
+    port: 18767
+    speed: 1.05
+    fallback_voices: {}           # spoken with Edge while the voice loads / if it fails; default: female_voices
 
 wake_word:
   enabled: true
@@ -318,6 +329,12 @@ agent:
   max_cost_usd: 3                 # API only: a mission on API tokens stops and reports at this
   night_max_minutes: 180          # night missions ("yatıyorum, gece şunu araştır"): longer, quiet, nobody to ask
   morning_time: "08:00"           # the night's results go to the phone then; Kav says them when you're at the PC
+
+avatar:
+  # PROTOTYPE (groundwork only): a face that talks with Kav's voice in the video conversation. Avatars go in
+  # data/avatars/<id>/avatar.json (photo, which voice it belongs to, the mouth region, and "consent": true: the
+  # person agreed). Each voice can have its own avatar. See jarvis/avatar.py.
+  enabled: false
 
 watch:
   # price / stock watches ("150 euronun altına düşünce haber ver"); never buys anything

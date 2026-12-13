@@ -84,6 +84,7 @@ function updateButtons() {
     return;
   }
   $("vid").disabled = $("hands").disabled = !connected;
+  $("pcscreen").disabled = !connected;
   $("vid").classList.toggle("on", camVideo); $("hands").classList.toggle("on", camHands);
   $("vid").textContent = camVideo ? "📹 Video: on" : "📹 Video call";
   $("hands").textContent = camHands ? "✋ Hand menu: on" : "✋ Hand menu";
@@ -130,8 +131,17 @@ function connect() {
     if (camStream) sendCamState();                 // reconnected while the camera is on
     startLocation();
   };
-  ws.onmessage = (e) => (typeof e.data === "string" ? onEvent(JSON.parse(e.data)) : playPcm(e.data));
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") {
+      const ev = JSON.parse(e.data);
+      if (window.KavVcall && KavVcall.onEvent(ev)) return;             // the video call's HUD numbers
+      if (!window.KavScreen || !KavScreen.onEvent(ev)) onEvent(ev);
+    }
+    else if (window.KavScreen && KavScreen.isFrame(e.data)) KavScreen.frame(e.data);   // the PC's screen
+    else playPcm(e.data);
+  };
   ws.onclose = (e) => {
+    if (window.KavScreen) KavScreen.close(false);
     const wasCall = inCall;
     connected = false; ws = null;
     const keep = standby;
@@ -241,7 +251,7 @@ function onEvent(ev) {
     case "menu": renderMenu(ev); break;
     case "gesture_items": gItems = ev.items || []; break;
     case "gesture":
-      gState = (ev.open || ev.arming > 0) ? ev : null;
+      gState = (ev.menus || [ev]).some((m) => m.open || m.arming > 0) ? ev : null;   // both hands: ev.menus
       if (["open", "enter", "back", "slider"].includes(ev.event)) growRing(); else drawRing();
       if (ev.picked) toast(`✋ ${ev.picked}`);
       break;
@@ -602,8 +612,19 @@ function drawRing() {
   if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
   const g = c.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  const st = gState;
-  if (!st) return;
+  if (!gState) return;
+  const list = (gState.menus || [gState]).filter((m) => m.open || m.arming > 0);
+  const opened = list.filter((m) => m.open);
+  if (opened.length) { g.fillStyle = `rgba(0,0,0,${0.45 * ringFade})`; g.fillRect(0, 0, W, H); }
+  for (const m of list) {
+    if (opened.length === 2 && m.open) {         // both hands: each ring on its own side (stacked on a tall screen)
+      const right = m.side === "right";
+      if (W >= H) drawOne(g, m, W * (right ? 0.72 : 0.28), H / 2, 0.7, W, H);
+      else drawOne(g, m, W / 2, H * (right ? 0.3 : 0.72), 0.62, W, H);
+    } else drawOne(g, m, W / 2, H / 2, 1, W, H);
+  }
+}
+function drawOne(g, st, cx, cy, k, W, H) {
   const font = (px, bold) => `${bold ? "600 " : ""}${px}px -apple-system, "Segoe UI", Roboto, sans-serif`;
   g.textAlign = "center"; g.textBaseline = "middle";
   if (!st.open) {                                // palm held: a ring fills where the hand is
@@ -617,9 +638,7 @@ function drawRing() {
     return;
   }
   const [name, rgb] = SIDE[st.side] || SIDE.right, col = (al) => `rgba(${rgb},${al})`;
-  const f = ringFade, S = Math.min(W, H), items = st.items || [], crumbs = st.crumbs || [], R0 = RING * S;
-  const cx = W / 2, cy = H / 2;
-  g.fillStyle = `rgba(0,0,0,${0.45 * f})`; g.fillRect(0, 0, W, H);
+  const f = ringFade, S = Math.min(W, H) * k, items = st.items || [], crumbs = st.crumbs || [], R0 = RING * S;
   const other = () => {                          // the other hand: pinch = pick, fist = back
     if (!st.other) return;
     g.setLineDash([4, 4]); g.lineWidth = 2; g.strokeStyle = "rgba(255,255,255,.55)";
@@ -661,7 +680,7 @@ function drawRing() {
   }
   const R = Math.min(ITEM, RING * Math.sin(Math.PI / Math.max(n, 2)) * 0.92) * S, grow = 0.6 + 0.4 * f;
   ringCenters(n, W, H).forEach(([x0, y0], i) => {
-    const x = cx + (x0 - cx) * grow, y = cy + (y0 - cy) * grow;
+    const x = cx + (x0 - W / 2) * grow * k, y = cy + (y0 - H / 2) * grow * k;
     const hov = st.hover === i, r = R * (hov ? 1.14 : 1), it = items[i];
     g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI);
     g.fillStyle = hov ? col(0.7) : "rgba(10,15,27,.9)"; g.fill();
@@ -696,6 +715,8 @@ function growRing() {                            // each new ring grows in
   ringAnim = requestAnimationFrame(tick);
 }
 $("vid").onclick = () => setCamera(!camVideo, camHands);
+$("pcscreen").onclick = () => KavScreen.start();
+KavScreen.attach((o) => send(o));
 $("hands").onclick = () => {
   if (!camHands) toast("Open your palm to the camera and hold it a moment", 3500);
   setCamera(camVideo, !camHands);

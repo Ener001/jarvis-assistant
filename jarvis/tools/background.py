@@ -52,7 +52,8 @@ async def _run(ctx, tid: str, task: str):
             async with client.messages.stream(
                     model=model, max_tokens=int(bg.get("max_tokens", 16000)),
                     system=system, messages=messages, tools=tools, thinking={"type": "adaptive"},
-                    output_config={"effort": bg.get("effort", "medium")}) as stream:
+                    output_config={"effort": bg.get("effort", "medium")},
+                    cache_control={"type": "ephemeral"}) as stream:   # each round resends the pages read so far
                 msg = await stream.get_final_message()
             u = msg.usage
             from ..llm.claude import estimate_cost

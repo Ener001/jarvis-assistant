@@ -36,6 +36,7 @@ class GestureMenu(QWidget):
                      "slider": L("elini yukarı / aşağı\nçimdik = tamam", "move your hand up / down\npinch = done")}
         self.accent, self.glass = THEMES["jarvis"]
         self.state = None
+        self.states: list = []
         self._fade = 0.0                       # 0..1 open / level-change animation
         self._anim = QTimer(self, interval=16, timeout=self._tick)
         self.setGeometry(QGuiApplication.primaryScreen().geometry())
@@ -46,9 +47,11 @@ class GestureMenu(QWidget):
 
     # ---- state from the tracker (Qt thread)
     def show_state(self, st):
-        self.state = st
-        visible = st is not None and (st.open or st.arming > 0)
-        if st is not None and st.event in ("open", "enter", "back", "slider"):
+        states = [] if st is None else (list(st) if isinstance(st, (list, tuple)) else [st])
+        self.states = [s for s in states if s is not None]
+        self.state = next((s for s in self.states if s.open), self.states[0] if self.states else None)
+        visible = any(s.open or s.arming > 0 for s in self.states)
+        if any(s.event in ("open", "enter", "back", "slider") for s in self.states):
             self._fade = 0.0                    # each new ring grows in
         if visible and not self.isVisible():
             self._fade = 0.0
@@ -69,11 +72,25 @@ class GestureMenu(QWidget):
 
     # ---- drawing
     def paintEvent(self, _):
-        st = self.state
-        if st is None:
+        if not self.states:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        opened = [s for s in self.states if s.open]
+        if opened:
+            p.fillRect(self.rect(), QColor(0, 0, 0, int(90 * self._fade)))
+        for st in self.states:
+            if not (st.open or st.arming > 0):
+                continue
+            if len(opened) == 2 and st.open:   # both hands: each ring on its own side, a little smaller
+                cx = w * (0.7 if st.side == "right" else 0.3)
+                self._paint_one(p, st, cx, h / 2, 0.78)
+            else:
+                self._paint_one(p, st, w / 2, h / 2, 1.0)
+        p.end()
+
+    def _paint_one(self, p, st, cx, cy, k):
         w, h = self.width(), self.height()
         short = min(w, h)
         a = lambda c, alpha: QColor(c.red(), c.green(), c.blue(), max(0, min(255, int(alpha))))   # noqa: E731
@@ -89,17 +106,13 @@ class GestureMenu(QWidget):
                 p.setFont(QFont("Segoe UI Semibold", 11))
                 p.drawText(QRectF(c.x() - 80, c.y() + 40, 160, 24), Qt.AlignmentFlag.AlignCenter,
                            self.text.get(st.arming_side, ""))
-            p.end()
             return
         acc = self._colour(st.side)
         f = self._fade
-        p.fillRect(self.rect(), QColor(0, 0, 0, int(90 * f)))
-        cx, cy = w / 2, h / 2
-        ring = hands.PC_RING * short
-        cr = hands.CENTER * short
+        ring = hands.PC_RING * short * k
+        cr = hands.CENTER * short * k
         if st.slider is not None:
             self._slider(p, st, acc, f, cx, cy, ring, a)
-            p.end()
             return
         n = len(st.items)
         # the band the items sit on, and the hovered item's slice of it
@@ -146,10 +159,10 @@ class GestureMenu(QWidget):
         p.drawText(QRectF(cx - cr * 0.95, cy - cr * 0.22, 1.9 * cr, cr * 0.95),
                    Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, hint)
         # the items
-        ir = hands.item_radius(n, hands.PC_RING, hands.PC_ITEM) * short
-        grow = 0.6 + 0.4 * f
+        ir = hands.item_radius(n, hands.PC_RING, hands.PC_ITEM) * short * k
+        grow = (0.6 + 0.4 * f) * k
         for i, ((x, y), item) in enumerate(zip(hands.ring_centers(n, w / h, hands.PC_RING), st.items)):
-            c = QPointF(cx + (x * w - cx) * grow, cy + (y * h - cy) * grow)
+            c = QPointF(cx + (x * w - w / 2) * grow, cy + (y * h - h / 2) * grow)
             hover = st.hover == i
             r = ir * (1.16 if hover else 1.0)
             back = item.get("back")
@@ -186,7 +199,6 @@ class GestureMenu(QWidget):
             p.drawEllipse(c, 24, 24)
             p.setBrush(QColor(255, 255, 255))
             p.drawEllipse(c, 6, 6)
-        p.end()
 
     def _others(self, p, st, w, h):
         if st.other:                           # the other hand: pinch = pick, fist = back

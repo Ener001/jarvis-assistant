@@ -41,9 +41,13 @@ def _like(w: str, targets: list[str]) -> bool:
     for t in targets:
         if fw == t:
             return True
-        if len(t) > 3 and difflib.SequenceMatcher(None, fw, t).ratio() >= 0.8:
+        # close spellings of longer names, but with the same first sound ('abis' is not 'javis')
+        if len(t) > 3 and fw[:1] == t[:1] and difflib.SequenceMatcher(None, fw, t).ratio() >= 0.8:
             return True
     return False
+
+
+_JARVISH = {fold(normalize(n)) for n in JARVIS}
 
 
 def find_name(text: str, names: list[str]) -> tuple[bool, str]:
@@ -60,11 +64,17 @@ def find_name(text: str, names: list[str]) -> tuple[bool, str]:
         if not hit and i + 1 < len(words) and _like(w + words[i + 1], targets):   # "kar vis", "ka v"
             hit, i = True, i + 1
         if hit:
-            # a short name ('Kav') alone in the middle of a long sentence is more likely another word:
-            # it has to come first, or after a greeting
-            short = len(fold(w)) <= 3
-            if short and i > 0 and words[i - 1] not in GREETINGS and len(words) > 4:
+            greeted = (i > 0 and words[i - 1] in GREETINGS) or any(w.startswith(p) and len(p) > 1 for p in GREETINGS
+                                                                    if not _like(w, targets))
+            # the name has to be what's said first: the first word, right after a greeting, or (almost) all of
+            # it; a name in the middle of a sentence to someone else is another word ("güzel kafa istiyorum")
+            if not (i == 0 or greeted or len(words) <= 3):
                 continue
+            # the old "Jarvis" spellings only with a greeting (or exactly "jarvis"): Whisper hears them in
+            # ordinary speech ("şarj jervis var", "garvis teklü")
+            if fold(w) in _JARVISH or any(_like(w, [j]) for j in _JARVISH):
+                if not (greeted or (normalize(w) == "jarvis" and len(words) <= 3)):
+                    continue
             rest = words[i + 1:]
             while rest and rest[0] in _FILLER:
                 rest = rest[1:]

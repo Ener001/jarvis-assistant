@@ -28,6 +28,7 @@ class Client:
         self.ws, self.loop = ws, loop
         self.q: asyncio.Queue = asyncio.Queue()
         self.in_call = False
+        self.video = False          # the phone's video call is on (it gets the HUD numbers)
         self.standby = False        # listening for "Hey Kav" only
         self._buf = b""
 
@@ -41,6 +42,11 @@ class Client:
     def send_audio(self, pcm: bytes):                 # Player.remote interface
         for i in range(0, len(pcm), CHUNK * 2):
             self._put(("bytes", pcm[i:i + CHUNK * 2]))
+
+    def send_screen(self, frame: bytes):
+        """A picture of the PC's screen (screenshare: MAGIC + frame id + JPEG). Never queued behind more than one
+        other picture: an old frame is dropped rather than shown late."""
+        self._put(("screen", frame))
 
     def stop_audio(self):                             # Player.remote interface
         self.send_event(type="stop_audio")
@@ -58,8 +64,10 @@ class Client:
             kind, data = await self.q.get()
             if self.ws.closed:
                 return
+            if kind == "screen" and any(k == "screen" for k, _ in list(self.q._queue)):
+                continue                              # a newer picture is already waiting: skip this one
             try:
-                if kind == "bytes":
+                if kind in ("bytes", "screen"):
                     await self.ws.send_bytes(data)
                 else:
                     await self.ws.send_str(data)
@@ -217,6 +225,7 @@ class RemoteServer:
             return True
         location.ask_phone = ask_phone
         sender = asyncio.create_task(client.sender())
+        hud_task = asyncio.create_task(self._hud_loop(client))
         log.info("phone connected")
         client.send_event(type="hello", name=self.cfg.assistant_name, state=self.orch.state.value)
         client.send_event(type="listen_calls", on=self.listen_calls)
@@ -241,14 +250,49 @@ class RemoteServer:
             if client.in_call:
                 client.in_call = False
                 self.orch.remote_end(client)
+            if getattr(self.orch, "screenshare", None) is not None and self.orch.screenshare.client is client:
+                self.orch.stop_screenshare("phone disconnected")
             if self.client is client:
                 from .. import location
                 location.ask_phone = None
                 self.client = None
                 self.orch.phone_camera(client, False, False)
             sender.cancel()
+            hud_task.cancel()
             log.info("phone disconnected")
         return ws
+
+    # ---- the video call's HUD on the phone ---------------------------------
+    def _hud_info(self, client: Client):
+        """Weather, CPU / RAM / GPU and the agent's mission, for the HUD over the phone's video call."""
+        info = {"type": "hud_info"}
+        try:
+            import psutil
+            info["cpu"], info["ram"] = round(psutil.cpu_percent()), round(psutil.virtual_memory().percent)
+        except Exception:
+            pass
+        hud = getattr(self.orch, "hud", None)
+        if hud is not None:
+            hud.weather.maybe_refresh()
+            hud.gpu.maybe_refresh()
+            if hud.weather.temp is not None:
+                info["temp"], info["desc"] = hud.weather.temp, hud.weather.desc
+            if hud.gpu.load is not None:
+                info["gpu"] = round(hud.gpu.load)
+        m = self.orch.ctx.extra.get("mission") if hasattr(self.orch, "ctx") else None
+        if m is not None and m.status in ("running", "waiting", "paused", "starting"):
+            step = m.plan[m.current - 1] if m.plan and 0 < m.current <= len(m.plan) else ""
+            info["mission"] = f"{m.goal[:50]}" + (f" · {step[:50]}" if step else "")
+        client.send_event(**info)
+
+    async def _hud_loop(self, client: Client):
+        while True:
+            await asyncio.sleep(10)
+            if getattr(client, "video", False) and self.client is client:
+                try:
+                    self._hud_info(client)
+                except Exception:
+                    log.debug("hud info failed", exc_info=True)
 
     def _handle(self, client: Client, m: dict):
         t = m.get("type")
@@ -296,7 +340,10 @@ class RemoteServer:
                 except ValueError:
                     pass
         elif t == "phone_cam":
+            client.video = bool(m.get("video"))
             o.phone_camera(client, bool(m.get("video")), bool(m.get("hands")), m.get("aspect") or 0.5)
+            if client.video:
+                self._hud_info(client)
         elif t in ("menu", "menu_do"):                  # the tray menu, mirrored in the phone app
             pm = getattr(o, "phone_menu", None)
             reply = lambda snap: client.send_event(type="menu", **snap)     # noqa: E731
@@ -325,6 +372,18 @@ class RemoteServer:
                 return
             log.info("offline mode set up on the phone")
             client.send_event(**info)
+        elif t == "screen_start":                      # the phone opened the PC's screen
+            o.start_screenshare(client, m)
+        elif t == "screen_stop":
+            o.stop_screenshare("phone")
+        elif t == "screen_ack":
+            ss = getattr(o, "screenshare", None)
+            if ss is not None:
+                ss.ack(int(m.get("id", 0)))
+        elif t == "screen_input":
+            ss = getattr(o, "screenshare", None)
+            if ss is not None:
+                ss.handle(m)
         elif t == "offline_history":                   # what you talked about with the phone while the PC was off
             items = [{"at": str(i.get("at", ""))[:20], "q": str(i.get("q", ""))[:2000], "a": str(i.get("a", ""))[:3000]}
                      for i in (m.get("items") or []) if isinstance(i, dict)][:30]

@@ -165,6 +165,34 @@ microphone when the screen locks (the call screen keeps the screen awake).
   you ("devam" when done). Pages can't give it orders. Ends with a spoken summary and a full report
   (data/agent/). It runs on your Claude subscription usage when Kav does (Claude Pro, no API cost; it asks
   before switching to paid API tokens if the usage runs out). Step / time limits in `agent:`.
+- **Kav's own voice** (`tts.engine: xtts`): a voice cloned from ~20-60 s of someone's speech (with their consent),
+  made by XTTS-v2 on this PC's GPU, free and offline. It runs in its own Python environment (PyTorch + coqui-tts;
+  see `tts.xtts` in the config) so Kav's stays small; Kav starts it and, while it loads or if it fails, speaks with
+  the Edge voice instead. The sample's background hum is cleaned out first. The first sound of an answer comes in
+  ~0.6 s (streamed); the rest is made whole while it plays, so sentences flow into each other instead of starting
+  over. Numbers, prices, dates, units and symbols are said the way people say them; common short phrases are
+  ready at once. When the GPU is busy (a game), every piece is streamed so there are no gaps. The model's license
+  (Coqui CPML) allows non-commercial use only. **Menu → Kav's voice** switches voices at once.
+- **Better hearing**: speech recognition on Whisper large-v3-turbo (GPU): in our test set (Kav commands, 3 voices
+  + the owner's own recordings, clean / room noise / music / phone) Turkish word errors went from 27.8 % to 14.1 %.
+- **Menu → Settings**: speaking speed, answer length, personality style, how long Kav keeps listening after an
+  answer, meeting notes (offer / automatic / off): applied at once, remembered, also on the phone's menu.
+- **The PC's screen on the phone** ("bilgisayarın ekranına bağlan", or 🖥 PC in the app): like AnyDesk, over the
+  paired phone connection only. Tap = click, double tap, hold = right click, drag, two fingers = scroll / zoom, a
+  keyboard and keys (Esc, Tab, ⊞, Alt⇥, Ctrl+C/V/Z…), next monitor. Picture quality follows the connection; it
+  ends after 15 min untouched, and the PC shows a note while it's in use. `remote.screen`.
+- **Where can I buy it?** ("bunu nereden alabilirim?", "alışveriş listemdekileri nereden alayım?"): the nearest
+  shops of the right kind (Albert Heijn, Jumbo, Kruidvat, Etos, Action, HEMA, MediaMarkt, Gamma…) with distance and
+  whether they're open now (OpenStreetMap; the position is rounded to ~100 m), then prices / stock from the shops'
+  sites; the shopping list can be grouped by shop, and a reminder pops up when you reach the shop.
+- **Both hands**: in the hand menu each hand opens its own ring, at the same time (`gestures.two_menus`); pinch and
+  fist work per hand. On the PC and on the phone.
+- **Video conversation with a HUD**: the camera picture with face brackets (you / unknown), time, weather,
+  CPU / RAM / GPU, the agent's mission, Kav's state and subtitles; F = full screen, H = HUD on / off. On the phone
+  the video call is full screen with the same HUD and big buttons.
+- **Talking avatar (prototype, off)**: the groundwork for a face that speaks with Kav's voice in video calls: lip
+  sync from any voice, one avatar per voice, a renderer interface (2D photo now, 3D later). An avatar loads only
+  with `"consent": true` for the person. See `jarvis/avatar.py`, `avatar:` in the config.
 - **Night agent** ("yatıyorum, gece şu 3 laptopu karşılaştır"): a mission for the night. It runs quietly (the PC
   stays awake until it's done), never wakes you or asks: it takes the sensible option and notes it, and leaves
   anything that would need your OK (send, buy, book) prepared for the morning. At `agent.morning_time` the results go

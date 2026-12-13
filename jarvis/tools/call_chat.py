@@ -105,7 +105,8 @@ class CallChat:
         try:
             r = await self.client.messages.create(
                 model=self.model, max_tokens=400, system=system, messages=self._messages(),
-                tools=[SAY_TOOL], output_config={"effort": "low"})        # forced tool_choice isn't available on every model: the prompt asks for it
+                tools=[SAY_TOOL], output_config={"effort": "low"},        # forced tool_choice isn't available on every model: the prompt asks for it
+                cache_control={"type": "ephemeral"})                   # each line resends the call so far
         except anthropic.APIError:
             log.exception("call conversation: model request failed")
             return self._fallback_goodbye(), True

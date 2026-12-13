@@ -87,8 +87,11 @@ class CallAnswerer:
                 if self._task:
                     self._task.cancel()
                 if self._prev_mic and cable.lower() not in self._prev_mic.lower():
-                    await asyncio.to_thread(set_whatsapp_mic, self._prev_mic, True)
-                    _remember_mic(None)
+                    try:
+                        await asyncio.to_thread(set_whatsapp_mic, self._prev_mic, True)
+                        _remember_mic(None)
+                    except Exception as e:          # noted: put back at the next start (restore_mic_after_crash)
+                        log.warning("busy mode off: WhatsApp's microphone not put back yet (%s)", e)
                 log.info("busy mode off")
             self.orch.bus.busy_changed.emit(self.busy)
             return "Busy mode is on: I'll answer your WhatsApp calls and take messages." if on else \

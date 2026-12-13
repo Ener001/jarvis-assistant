@@ -358,6 +358,7 @@ class Settings:
     move: float = 0.09             # how far the hand moves to reach an item (share of the camera picture)
     only_me: bool = True           # ignore the hands of other people in the picture (see OwnerHands)
     swap_hands: bool = False       # right and left come out the wrong way round
+    two_menus: bool = True         # each hand its own menu, both open at once (pinch / fist with that hand)
     close_after_pick: dict = field(default_factory=lambda: {"right": True, "left": False})
 
     @classmethod
@@ -370,7 +371,7 @@ class Settings:
                     setattr(s, k, float(g[k]))
             except (TypeError, ValueError):
                 pass
-        for k in ("only_me", "swap_hands"):
+        for k in ("only_me", "swap_hands", "two_menus"):
             if k in g:
                 setattr(s, k, bool(g[k]))
         if "close_after_pick" in g:
@@ -679,6 +680,52 @@ class GestureController:
         self._hold.clear()
         self._fired.clear()
         self._slider_item = None
+
+
+class DualGesture:
+    """Both hands at once: two independent menus, one per hand, each opened, pointed, picked (pinch) and closed
+    (fist) with its own hand only. step() returns [right state, left state]."""
+
+    def __init__(self, trees: dict, settings: Settings | None = None, back_label: str = "Back"):
+        self.settings = settings or Settings()
+        self.ctl = {side: GestureController({"right": trees.get(side) or [], "left": trees.get(side) or []},
+                                            settings=self.settings, back_label=back_label)
+                    for side in ("right", "left")}
+
+    @property
+    def trees(self) -> dict:
+        return {s: c.trees.get(s) for s, c in self.ctl.items()}
+
+    @trees.setter
+    def trees(self, t: dict):
+        for side, c in self.ctl.items():
+            c.trees = {"right": t.get(side) or [], "left": t.get(side) or []}
+
+    def step(self, poses, now: float | None = None) -> list:
+        now = time.monotonic() if now is None else now
+        poses = [p for p in (poses or []) if p is not None][:2]
+        flip = {"right": "left", "left": "right"}
+        by: dict = {}
+        for p in poses:
+            side = flip.get(p.side, p.side) if self.settings.swap_hands else p.side
+            if side not in ("right", "left") or side in by:
+                side = "left" if "right" in by else "right"
+            by[side] = p
+        out = []
+        for side in ("right", "left"):
+            c = self.ctl[side]
+            c.settings = self.settings
+            p = by.get(side)
+            if p is not None:                                  # its own hand only, under its own side
+                p = Pose(**{**vars(p), "side": flip[side] if self.settings.swap_hands else side})
+            st = c.step([p] if p is not None else [], now)
+            if st.open:
+                st.side = side
+            if not st.open and st.arming and st.arming_side != side:
+                st.arming = 0.0
+            st.other = None                                    # no helper hand in this mode
+            out.append(st)
+        return out
 
 
 # ---------------------------------------------------------------- ring layout (the PC overlay and the phone draw the same)

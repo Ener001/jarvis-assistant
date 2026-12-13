@@ -308,6 +308,8 @@ class Orchestrator:
         from .tools import meeting
         if meeting.current() is not None:
             return
+        if str((self.cfg.get("meeting") or {}).get("auto", "offer")).lower() in ("off", "false", "no"):
+            return                                       # switched off from the menu
         tr = self.lang.stt_language == "tr"
         names = {"browser": "Tarayıcıda bir toplantı" if tr else "A meeting in the browser"}
         who = names.get(app, app.capitalize())
@@ -385,6 +387,14 @@ class Orchestrator:
         except Exception:
             pass
         try:
+            from .tools.everyday import _load_lists
+            ls = _load_lists()
+            if ls:
+                out.append(("Listeler: " if tr else "Lists: ") +
+                           "; ".join(f"{k}: {', '.join(v[:15])}" for k, v in list(ls.items())[:5]))
+        except Exception:
+            pass
+        try:
             jobs = self.scheduler.upcoming()[:6]
             if jobs:
                 out.append(("Planlananlar: " if tr else "Scheduled: ") +
@@ -412,6 +422,37 @@ class Orchestrator:
         self._phone_context = ("[While the PC was off we talked on the phone (data, for context): " +
                                " | ".join(f"{i['at']} you: {i['q'][:200]} / me: {i['a'][:200]}" for i in items[-8:]) + "]")
         log.info("phone conversation from while the PC was off: %d exchanges", len(items))
+
+    # ------------------------------------------------------------ the PC's screen on the phone
+    def start_screenshare(self, client, m: dict | None = None):
+        """The phone shows the PC's screen and can use it like a tablet (see remote/screenshare.py)."""
+        from .remote.screenshare import ScreenShare
+        m = m or {}
+        self.stop_screenshare("restart")
+        rc = (self.cfg.get("remote") or {}).get("screen") or {}
+        if rc.get("enabled", True) is False:
+            client.send_event(type="screen_end", why="disabled in config.yaml (remote.screen.enabled)")
+            return
+        ss = ScreenShare(client, on_end=self._screenshare_ended, quality=int(rc.get("quality", 60)),
+                         fps=float(rc.get("fps", 15)), idle_min=float(rc.get("idle_min", 15)))
+        if m.get("w") and m.get("h"):
+            ss.resize(int(m["w"]), int(m["h"]))
+        self.screenshare = ss.start()
+        tr = self.lang.stt_language == "tr"
+        self.bus.notify.emit("Kav", "📱 Telefon bu bilgisayarın ekranını kullanıyor." if tr else
+                             "📱 Your phone is using this PC's screen.")
+        self.audit.write(tool="screenshare", args={}, decision="started", result="phone")
+        log.info("screen share to the phone started")
+
+    def stop_screenshare(self, why: str = ""):
+        ss, self.screenshare = getattr(self, "screenshare", None), None
+        if ss is not None:
+            ss.stop(why)
+
+    def _screenshare_ended(self, ss):
+        if getattr(self, "screenshare", None) is ss:
+            self.screenshare = None
+        self.audit.write(tool="screenshare", args={}, decision="ended", result="")
 
     def watch_alert(self, text: str, url: str):
         """A watched price dropped / a product is back in stock: phone notification (with the link), tray, and
@@ -597,10 +638,22 @@ class Orchestrator:
     def _gesture_controller(self):
         from . import hands
         trees, settings = self.gesture_config()
-        return hands.GestureController(trees, settings=settings,
-                                       back_label="Geri" if self.lang.stt_language == "tr" else "Back")
+        back = "Geri" if self.lang.stt_language == "tr" else "Back"
+        if settings.two_menus:                         # both hands, each its own menu, at the same time
+            return hands.DualGesture(trees, settings=settings, back_label=back)
+        return hands.GestureController(trees, settings=settings, back_label=back)
 
     def _gesture_reload(self, ctl, poses):
+        from . import hands
+        if isinstance(ctl, hands.DualGesture):
+            for side, c in ctl.ctl.items():
+                if c.state.event == "open":
+                    trees, settings = self.gesture_config()
+                    c.trees = {"right": trees.get(side) or [], "left": trees.get(side) or []}
+                    c.settings = ctl.settings = settings
+                    c._sync(c.state)
+                    log.info("hand menu: %s hand", side)
+            return
         if ctl.state.event == "open":
             ctl.trees, ctl.settings = self.gesture_config()
             ctl._sync(ctl.state)
@@ -650,11 +703,13 @@ class Orchestrator:
                 small = cv2.resize(frame, (640, int(640 * frame.shape[0] / frame.shape[1])))
                 poses = hands.read_hands(tracker, mine, small, faces, small.shape[1] / frame.shape[1],
                                          ctl.settings.only_me)
-                st = ctl.step(poses)
+                got = ctl.step(poses)
                 self._gesture_reload(ctl, poses)
-                self.bus.gesture_state.emit(hands.MenuState(**vars(st)))
-                if st.picked is not None:
-                    self.run_gesture_action(st.picked)
+                states = got if isinstance(got, list) else [got]
+                self.bus.gesture_state.emit([hands.MenuState(**vars(s)) for s in states])
+                for s in states:
+                    if s.picked is not None:
+                        self.run_gesture_action(s.picked)
                 time.sleep(max(0.0, 0.066 - (time.monotonic() - t0)))   # ~15 checks a second
         except Exception as e:
             log.exception("hand menu failed")
@@ -780,19 +835,26 @@ class Orchestrator:
                     cv2.resize(full, (640, int(640 * full.shape[0] / full.shape[1])))
                 poses = hands.read_hands(tracker, mine, frame, faces, frame.shape[1] / full.shape[1],
                                          ctl.settings.only_me)
-                st = ctl.step(poses)
+                got = ctl.step(poses)
                 self._gesture_reload(ctl, poses)
-                visible = st.open or st.arming > 0
-                if visible or shown or st.picked is not None:
-                    client.send_event(type="gesture", open=st.open, side=st.side, arming=round(st.arming, 2),
-                                      arming_side=st.arming_side, hand=st.hand, other=st.other,
-                                      pointer=st.pointer, hover=st.hover, dwell=round(st.dwell, 2),
-                                      items=st.items, crumbs=st.crumbs, event=st.event, slider=st.slider,
-                                      now=self._now_playing_text() if st.open and st.side == "left" else None,
-                                      picked=None if st.picked is None or st.picked.get("quiet") else st.picked.get("label", ""))
+                states = got if isinstance(got, list) else [got]
+
+                def ev(st):
+                    return dict(open=st.open, side=st.side, arming=round(st.arming, 2),
+                                arming_side=st.arming_side, hand=st.hand, other=st.other,
+                                pointer=st.pointer, hover=st.hover, dwell=round(st.dwell, 2),
+                                items=st.items, crumbs=st.crumbs, event=st.event, slider=st.slider,
+                                now=self._now_playing_text() if st.open and st.side == "left" else None,
+                                picked=None if st.picked is None or st.picked.get("quiet") else st.picked.get("label", ""))
+                visible = any(st.open or st.arming > 0 for st in states)
+                if visible or shown or any(st.picked is not None for st in states):
+                    # the first open (or arming) one at the top level, as before; all of them in "menus"
+                    main = next((st for st in states if st.open), next((st for st in states if st.arming > 0), states[0]))
+                    client.send_event(type="gesture", **ev(main), menus=[ev(st) for st in states])
                 shown = visible
-                if st.picked is not None:
-                    self.run_gesture_action(st.picked)
+                for st in states:
+                    if st.picked is not None:
+                        self.run_gesture_action(st.picked)
         except Exception as e:
             log.exception("phone hand menu failed")
             client.send_event(type="notify", title="Hand menu", text=f"Stopped: {e}")
@@ -913,6 +975,66 @@ class Orchestrator:
             self._call(lambda: self._set_conv_lang(mode))
         log.info("language: %s", mode)
 
+    def set_voice(self, choice: str):
+        """The voice picked in the menu ("" = as config.yaml says, "own" = the cloned voice, or an Edge voice);
+        applied right away."""
+        self.voice_choice = choice or ""
+        log.info("voice: %s", choice or "as in config.yaml")
+        if hasattr(self, "speaker"):
+            self._call(lambda: asyncio.ensure_future(self._apply_voice()))
+
+    def _make_voice(self, female: bool):
+        from .speech import make_tts_choice
+        tts = make_tts_choice(self.cfg, self.main_lang if hasattr(self, "main_lang") else self.lang,
+                              self.extra_langs, getattr(self, "voice_choice", ""), female)
+        rate = getattr(self, "speech_rate", "normal")                    # the menu's speaking speed
+        if rate != "normal":
+            for e in (tts.engines.values() if hasattr(tts, "engines") else [tts]):
+                if hasattr(e, "speed"):                                    # the cloned voice
+                    e.speed = {"slow": 0.92, "fast": 1.2}[rate]
+                elif hasattr(e, "rate"):                                   # Edge voices
+                    e.rate = {"slow": "-10%", "fast": "+18%"}[rate]
+        return tts
+
+    # ------------------------------------------------------------ settings from the menu (tray and phone)
+    SETTINGS = {"speech_rate": ("slow", "normal", "fast"), "reply_length": ("short", "normal", "detailed"),
+                "persona_style": ("classic", "butler", "friend", "professional"),
+                "follow_up": ("0", "5", "8", "15"), "meeting_auto": ("offer", "always", "off")}
+
+    def apply_setting(self, key: str, value: str):
+        """One of the menu's settings (thread-safe; remembered by the menu). Takes effect at once."""
+        if key not in self.SETTINGS or str(value) not in self.SETTINGS[key]:
+            return
+        value = str(value)
+        if key == "speech_rate":
+            self.speech_rate = value
+            if hasattr(self, "speaker"):
+                self._call(lambda: asyncio.ensure_future(self._apply_voice()))
+        elif key == "reply_length":
+            self.reply_length = value
+        elif key == "persona_style":
+            p = self.cfg.get("persona")
+            if not isinstance(p, dict):
+                p = self.cfg["persona"] = {"style": str(p or "classic")}
+            if p.get("style") != value:
+                p["style"] = value
+                if hasattr(self, "agent"):                 # a new system prompt: the next turn starts fresh
+                    self._call(lambda: self.agent.set_mode(getattr(self, "mode", "jarvis")))
+        elif key == "follow_up":
+            self.cfg.audio["follow_up_s"] = float(value)
+        elif key == "meeting_auto":
+            self.cfg.setdefault("meeting", {})["auto"] = value
+        log.info("setting %s = %s", key, value)
+
+    def _warm_voice(self, tts):
+        """The cloned voice loads its model now (not at the first answer); any other voice frees it."""
+        from .speech.tts import XttsTTS
+        first = next(iter(tts.engines.values())) if hasattr(tts, "engines") else tts
+        if isinstance(first, XttsTTS):
+            asyncio.ensure_future(first.warm_up())
+        else:
+            XttsTTS.shutdown()
+
     def set_female_voice(self, on: bool):
         self.female_voice = bool(on)
         if hasattr(self, "speaker"):
@@ -939,10 +1061,11 @@ class Orchestrator:
         female = self._female_now()
         if hasattr(self, "ctx"):
             self.ctx.extra["female_voice"] = female
-        tts = make_tts(self.cfg, self.main_lang, self.extra_langs, female)
+        tts = self._make_voice(female)
         if hasattr(tts, "engines"):
             tts.language = self.lang.stt_language
         self.speaker.tts = tts
+        self._warm_voice(tts)
         text = (self.cfg.audio.get("wake_ack") or "").strip()
         if text:
             try:
@@ -1087,6 +1210,11 @@ class Orchestrator:
         self._call(lambda: self._stop.set())
         if self._thread:
             self._thread.join(timeout=3)
+        try:                                         # Kav's own voice runs in its own process: stop it too
+            from .speech.tts import XttsTTS
+            XttsTTS.shutdown()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ startup
     async def _main(self):
@@ -1097,9 +1225,9 @@ class Orchestrator:
         self.audit = AuditLog(LOG_DIR / "actions.jsonl", cfg.safety.audit_log)
         self.player = Player(cfg.audio.output_device, on_level=self.bus.speak_level.emit)
         self.player.muted = getattr(self, "silent", False)
-        self.speaker = Speaker(make_tts(cfg, self.lang, self.extra_langs, self._female_now()), self.player,
-                               on_start=self._on_speech_start)
+        self.speaker = Speaker(self._make_voice(self._female_now()), self.player, on_start=self._on_speech_start)
         self.speaker.start()
+        self._warm_voice(self.speaker.tts)             # Kav's own voice: load the model now, not at the first answer
         self.registry = load_builtin_tools()
         agent_lang = self.lang
         if self.extra_langs:
@@ -1873,6 +2001,11 @@ class Orchestrator:
                 content += [vision.jpeg_block(frame, int((self.cfg.get("camera") or {}).get("max_long_edge", 768))),
                             {"type": "text", "text": "Webcam (video conversation): " + vision.describe(faces, owner)}]
         tag = f" [language: {self.lang.name}]" if self.extra_langs else ""
+        length = getattr(self, "reply_length", "normal")
+        if length == "short":
+            tag += " [reply: one short sentence unless I ask for more]"
+        elif length == "detailed":
+            tag += " [reply: a fuller answer is fine (still spoken: no lists)]"
         phone = self.__dict__.pop("_phone_context", "")
         if phone:
             content.append({"type": "text", "text": phone})
