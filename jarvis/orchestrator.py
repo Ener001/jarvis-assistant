@@ -1203,7 +1203,7 @@ class Orchestrator:
         wc = self.cfg.get("watch") or {}
         if wc.get("enabled", True):
             from . import watch
-            self.watcher = watch.Watcher(self, float(wc.get("every_min", 60))).start()
+            self.price_watcher = watch.Watcher(self, float(wc.get("every_min", 60))).start()
         if (self.cfg.get("whatsapp") or {}).get("enabled", True):
             from .tools import whatsapp as _wa
             from .tools.whatsapp import restore_mic_after_crash
