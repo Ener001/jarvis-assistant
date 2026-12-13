@@ -755,6 +755,11 @@ class Orchestrator:
         from . import focus
         focus.configure(self.cfg)
         focus.say = lambda text: self._call(self._speak_note, text)
+        hc = self.cfg.get("health") or {}
+        if hc.get("enabled", True):
+            from . import health
+            self.health = health.Watcher(lambda text: self._call(self._speak_note, text), hc,
+                                         self.lang.stt_language == "tr").start()
         if (self.cfg.get("screen_help") or {}).get("enabled", False):
             self.set_screen_help(True)
         avc = self.cfg.get("antivirus") or {}
@@ -769,6 +774,8 @@ class Orchestrator:
             from .tools.whatsapp import restore_mic_after_crash
             _wa.BACKGROUND = bool((self.cfg.get("whatsapp") or {}).get("background", True))
             asyncio.get_running_loop().run_in_executor(None, restore_mic_after_crash)
+            from .audio import devices as _devices
+            asyncio.get_running_loop().run_in_executor(None, _devices.restore)
             inc = (self.cfg.get("whatsapp") or {}).get("incoming") or {}
             if inc.get("messages", True):
                 from .tools.whatsapp_inbox import InboxWatcher

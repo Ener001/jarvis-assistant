@@ -152,6 +152,11 @@ microphone when the screen locks (the call screen keeps the screen awake).
 - **Focus mode** ("50 dakika odaklanayım"): 25 + 5 minute blocks, Kav keeps quiet (WhatsApp is told at the break),
   nudges you off YouTube / Instagram / games (strict: minimizes them), shows the time on the HUD, and sums up at the
   end. It only looks at the window in front; nothing is blocked system-wide.
+- **PC health**: Kav keeps an eye on the PC in the background and speaks up once (never during a game,
+  full-screen video or focus mode) when a disk runs low, a program hogs the CPU or the memory for minutes, a drive
+  reports trouble, or Windows waits for a restart. "Bilgisayarım nasıl?" gives the full check; "yer aç" cleans
+  temporary files, the recycle bin and old big downloads, and "şu programı kapat" closes a hog. Clean-up and closing
+  always ask first, showing what goes. `health:` in config.yaml.
 - **Photos into tasks**: 📷 on the phone (or "panodaki resme bak", "son indirdiğim faturaya bak" on the PC): Kav reads
   a poster, ticket, bill or note and offers to put dates in the calendar, payments as reminders and to-dos in a list.
   The calendar lives on this PC (Kav reminds you before each event, the morning brief lists them); it can also open
@@ -215,6 +220,7 @@ and you're told). WhatsApp Desktop itself can't schedule calls, so Jarvis does i
 
 - **New messages:** Jarvis notices new WhatsApp messages from the chat list (it doesn't open the chat, so nothing is marked read) and reads them out when it's free: "New WhatsApp message from Deniz: …". Say "reply: see you at eight" and it sends that after you approve the exact text. Muted chats and groups stay quiet (`whatsapp.incoming.groups`, `ignore`). Message text is only read out; it never reaches the model as instructions.
 - **Busy mode** (tray, or "Jarvis, I'm busy"): Jarvis answers your incoming WhatsApp calls after a few rings. It says you can't come to the phone, takes a message, and tells you who called and what they wanted. You can join in or take over from the phone. While busy mode is on, WhatsApp's microphone is Jarvis's cable; turning it off gives you yours back.
+  - **Ordinary phone calls too**, when your phone is paired with Windows **Phone Link** (calls on the PC turned on there): the call rings on the PC, and after `phone_answer_after_s` (6 s, time to pick up yourself) Kav answers it in Phone Link and takes a message the same way. For the length of the call the Windows default microphone is Kav's cable; your devices are put back right after (also after a crash). `whatsapp.incoming.phone_calls: false` turns this off.
 
 ## Personality and languages
 

@@ -166,6 +166,8 @@ whatsapp:
     ignore: []                    # chat names never to announce
     poll_s: 4
     answer_after_s: 3             # busy mode: let a call ring this long before Jarvis answers it
+    phone_calls: true             # busy mode also answers ordinary phone calls shown by Phone Link (paired phone)
+    phone_answer_after_s: 6       # ... after they rang this long (time to pick up yourself)
     call_poll_s: 1.5
   contacts: {}                    # optional nicknames -> WhatsApp chat name or phone, e.g. {annem: "Anne", babam: "+905551112233"}
 
@@ -281,6 +283,18 @@ self_improve:
   log_hours: 72                   # how far back to read the logs
   effort: high
   max_rounds: 25
+
+health:
+  # Kav watches the PC in the background and says so once (not during games, full-screen video or focus mode):
+  # a disk running out of space, a program hogging the CPU or the memory for minutes, a drive reporting trouble,
+  # a restart Windows waits for. "Bilgisayarım nasıl?" gives the full check; "yer aç" cleans up (asks first).
+  enabled: true
+  cpu_hog_percent: 50             # a program using this much of the whole CPU ...
+  cpu_hog_minutes: 5              # ... for this many minutes in a row
+  memory_percent: 92              # memory this full for 3 minutes
+  disk_free_gb: 10                # a drive with less free than this (or under disk_free_percent)
+  disk_free_percent: 8
+  uptime_days: 14                 # suggest a restart after this long
 
 screen_help:
   # Kav glances at the screen now and then (only when it changed, you're at the PC and Kav is idle) and offers help

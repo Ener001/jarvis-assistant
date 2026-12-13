@@ -1,5 +1,5 @@
-"""Busy mode: Jarvis answers your incoming WhatsApp calls, says you can't come to the phone, takes a message
-and tells you afterwards. You can join in or take over from the phone / tray like on Jarvis's own calls.
+"""Busy mode: Jarvis answers your incoming WhatsApp calls (and ordinary phone calls shown by Phone Link, see
+phone_link.py), says you can't come to the phone, takes a message and tells you afterwards. You can join in or take over from the phone / tray like on Jarvis's own calls.
 
 While busy mode is on, WhatsApp's microphone is Jarvis's virtual cable (switched once when you turn it on, so a
 call can be answered at once); turning it off puts your own microphone back.
@@ -72,7 +72,11 @@ class CallAnswerer:
                 return "Busy mode is already " + ("on." if on else "off.")
             cable = self.wcfg.get("whatsapp_microphone", "CABLE Output")
             if on:
-                self._prev_mic = await asyncio.to_thread(set_whatsapp_mic, cable)
+                try:
+                    self._prev_mic = await asyncio.to_thread(set_whatsapp_mic, cable)
+                except Exception as e:              # WhatsApp not open: phone calls are still answered
+                    log.info("busy mode: WhatsApp's microphone not switched (%s)", e)
+                    self._prev_mic = ""
                 if self._prev_mic and cable.lower() not in self._prev_mic.lower():
                     _remember_mic(self._prev_mic)
                 self.busy = True
@@ -97,6 +101,21 @@ class CallAnswerer:
             await asyncio.sleep(poll)
             if RELAY.active:                         # Jarvis is already on a call
                 continue
+            if (self.wcfg.get("incoming") or {}).get("phone_calls", True):
+                from . import phone_link
+                try:
+                    ring = await asyncio.to_thread(phone_link.find_incoming)
+                except Exception:
+                    log.debug("looking for Phone Link calls failed", exc_info=True)
+                    ring = None
+                if ring:
+                    try:
+                        await self._answer_phone(*ring)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        log.exception("answering the phone call failed")
+                    continue
 
             def look():
                 if not UI_LOCK.acquire(blocking=False):
@@ -186,11 +205,88 @@ class CallAnswerer:
         o.bus.notify.emit("WhatsApp call", f"{caller}: {outcome}")
         o.announce_call_note(caller, outcome)
 
+    async def _answer_phone(self, win, caller: str):
+        """A call ringing in Phone Link: let it ring a little, then answer it with Kav's voice as the microphone."""
+        from ..audio import devices
+        from ..i18n import load_language
+        from ..speech.tts import EdgeTTS
+        from . import phone_link
+        from .whatsapp import RELAY, PhoneMonitor, _converse, _output_device, _play_into_call
+        from .whatsapp_inbox import INBOX
+        o, ctx, wcfg = self.orch, self.orch.ctx, self.wcfg
+        inc = wcfg.get("incoming") or {}
+        shown = caller or ("bilinmeyen numara" if o.lang.stt_language == "tr" else "unknown caller")
+        log.info("phone: incoming call in Phone Link")
+        o.bus.notify.emit("Phone", f"{shown} is calling; Kav answers in a moment unless you pick up.")
+        await asyncio.sleep(float(inc.get("phone_answer_after_s", 6)))
+        if await asyncio.to_thread(phone_link.find_incoming) is None:
+            log.info("phone: the call isn't ringing any more (picked up or gone)")
+            return
+        owner = (o.cfg.get("persona") or {}).get("owner_name", "") or "the owner"
+        code = o.lang.stt_language if o.lang.stt_language in ("tr", "en") else "en"
+        swap = devices.Swap(wcfg.get("whatsapp_microphone", "CABLE Output"))
+        try:
+            await asyncio.to_thread(swap.__enter__)
+        except Exception as e:
+            log.warning("phone: can't route Kav's voice into the call (%s); not answering", e)
+            return
+        summary, cw = "", None
+        try:
+            fresh = await asyncio.to_thread(phone_link.find_incoming)
+            if fresh is None or not await asyncio.to_thread(phone_link.accept, fresh[0]):
+                return
+            cw = await asyncio.to_thread(phone_link.call_window, 10)
+            if cw is not None:
+                cw.kav_alive = phone_link.alive        # whatsapp._call_alive asks this for a Phone Link window
+            await asyncio.sleep(1.0)                   # Bluetooth audio settles
+            ctx.bus.status.emit(f"Answering {shown}…")
+            device = _output_device(wcfg.get("audio_device", "CABLE Input"))
+            if code == "tr":
+                opening = (f"Merhaba, ben {o.cfg.assistant_name}, {owner} adına cevap veriyorum. "
+                           f"Kendisi şu an telefona gelemiyor. Not almamı ister misiniz?")
+            else:
+                opening = (f"Hello, this is {o.cfg.assistant_name}, answering for {owner}. They can't come to the "
+                           f"phone right now. Can I take a message?")
+            goal = (f"{owner} is busy and can't take this phone call. You already said so. Find out who is calling "
+                    f"(if you don't know), what it's about and whether it's urgent, and take a message. Say {owner} "
+                    f"will get back to them, without promising a time. Then say goodbye. Never give out personal "
+                    f"details, codes or confirm anything for {owner}. Caller as shown by the phone: {shown}.")
+            monitor = PhoneMonitor.for_ctx(ctx)
+            if monitor is not None:
+                monitor.start()
+            RELAY.begin(device, shown)
+            try:
+                pcm = await EdgeTTS(load_language(code).edge_voice, o.cfg.tts.get("rate", "+0%")).synthesize(opening)
+                if monitor is not None:
+                    monitor.feed(pcm, 24000)
+                await asyncio.to_thread(_play_into_call, pcm, device)
+                summary = await _converse(ctx, wcfg, device, cw, shown, opening, goal, code, monitor, "")
+            finally:
+                taken = RELAY.takeover and not RELAY.hangup
+                RELAY.end()
+                if not taken:
+                    await asyncio.to_thread(phone_link.hang_up, cw)
+                if monitor is not None:
+                    monitor.clear()
+                    await asyncio.to_thread(monitor.stop)
+                ctx.bus.status.emit("")
+        finally:
+            await asyncio.to_thread(swap.__exit__, None, None, None)
+        if not summary:
+            return
+        outcome = summary.split("Outcome:", 1)[-1].split("\nTranscript:", 1)[0].strip()
+        INBOX.append({"name": shown, "text": f"(phone call answered by Kav) {outcome}", "count": 0, "group": False,
+                      "muted": False, "time": time.strftime("%H:%M")})
+        ctx.audit.write(tool="busy_mode_phone_call", args={"caller": shown}, decision="answered", result=summary[:2000])
+        o.bus.notify.emit("Phone call", f"{shown}: {outcome}")
+        o.announce_call_note(shown, outcome)
+
 
 @registry.tool(
     "busy_mode",
-    "Turn busy mode on or off. While on, Jarvis answers the user's incoming WhatsApp calls, says they can't come "
-    "to the phone, takes a message and tells them afterwards.",
+    "Turn busy mode on or off. While on, Jarvis answers the user's incoming WhatsApp calls and ordinary phone "
+    "calls (those reach the PC through Phone Link), says they can't come to the phone, takes a message and tells "
+    "them afterwards.",
     {"on": {"type": "boolean"}}, ["on"],
 )
 async def busy_mode(ctx, on: bool):

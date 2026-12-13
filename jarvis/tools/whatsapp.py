@@ -1503,6 +1503,8 @@ def _call_alive(cw, tries: int = 3) -> bool:
     exposing the timer, so only a closed window or an explicit "call ended" counts as over."""
     if cw is None:
         return True
+    if getattr(cw, "kav_alive", None) is not None:
+        return cw.kav_alive(cw)
     import win32gui
     for i in range(tries):
         try:
