@@ -507,6 +507,18 @@ def _comm_default_is(wanted: str) -> bool:
         return False
 
 
+def _settings_names() -> list[str]:
+    """The names on WhatsApp's Video & voice settings pane only (the whole window has thousands: ~5 s to read)."""
+    w = _main_window()
+    label = _find_named(w, "Text", _MIC_LABEL)
+    if label is None:
+        return []
+    area = label.parent() or w
+    if area.parent() is not None:
+        area = area.parent()
+    return _names(area)
+
+
 def _current_mic(btn) -> str:
     """The microphone WhatsApp has selected. Its button often has no name of its own (the device name is a text
     inside it), so: the button's name, else the first name inside it, else the name that follows the
@@ -524,7 +536,7 @@ def _current_mic(btn) -> str:
     except Exception:
         pass
     try:
-        names = _names(_main_window())
+        names = _settings_names()
         for i, n in enumerate(names[:-1]):
             if n.strip().lower() in _MIC_LABEL:
                 return names[i + 1].strip()
@@ -540,7 +552,7 @@ def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
     # position alone picked the speaker button when the window was maximized, and then "CABLE Output" wasn't
     # in that (speaker) list although WhatsApp already used it
     try:
-        names = _names(_main_window())
+        names = _settings_names()
         after = next((names[i + 1].strip() for i, n in enumerate(names[:-1]) if n.strip().lower() in _MIC_LABEL), "")
         if after and after != (btn.window_text() or "").strip():
             real = _find(_main_window(), "Button", lambda n: n.strip() == after)
@@ -633,9 +645,12 @@ def _wait_for_answer(main_handle: int, ring_timeout: float) -> tuple[str, object
     cw, seen_ringing, last = None, False, None
     while time.time() < deadline:
         if cw is None:
+            # look for the "End call" button with UI Automation's own search: reading every name of every
+            # WhatsApp window (the main one has thousands with many chats) took seconds a round, and an
+            # answered call was noticed ~20 s late, so Kav never spoke
             for w in _windows():
-                if w.handle != main_handle and any(n.lower() in ("end call", "aramayı sonlandır")
-                                                    for n in _names(w)):
+                if w.handle != main_handle and _find_named(w, "Button", {"end call", "aramayı sonlandır",
+                                                                         "leave call"}) is not None:
                     cw = w
                     break
             if cw is None:
