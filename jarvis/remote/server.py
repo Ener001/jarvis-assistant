@@ -27,6 +27,7 @@ class Client:
         self.ws, self.loop = ws, loop
         self.q: asyncio.Queue = asyncio.Queue()
         self.in_call = False
+        self.standby = False        # listening for "Hey Kav" only
         self._buf = b""
 
     def _put(self, item):
@@ -115,6 +116,7 @@ class RemoteServer:
         app.router.add_get("/ws", self._ws)
         app.router.add_static("/static/", WEB_DIR, show_index=False)
         app.router.add_get("/manifest.webmanifest", self._manifest)
+        app.router.add_get("/sw.js", self._sw)          # keeps the app on the phone for when the PC is off
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
@@ -148,6 +150,41 @@ class RemoteServer:
     async def _manifest(self, request):
         return self._no_cache(web.FileResponse(WEB_DIR / "manifest.webmanifest",
                                                headers={"Content-Type": "application/manifest+json"}))
+
+    async def _sw(self, request):
+        return self._no_cache(web.FileResponse(WEB_DIR / "sw.js",
+                                               headers={"Content-Type": "text/javascript"}))
+
+    # ---- offline Kav: the phone answers by itself when the PC is off ------
+    def _offline_info(self, with_key: bool) -> dict:
+        """What the phone needs to answer on its own: the model, a short system prompt with what Kav knows
+        about you, and (only when you turn offline mode on, on the phone) the API key."""
+        import os
+        from datetime import datetime
+        from .. import memory
+        cfg, name = self.cfg, self.cfg.assistant_name
+        lang = getattr(getattr(self.orch, "lang", None), "stt_language", "en") or "en"
+        if lang == "tr":
+            base = (f"Sen {name}'sın, kullanıcının kişisel asistanı. Şu an telefondan konuşuyorsun ve kullanıcının "
+                    "bilgisayarı kapalı: bilgisayardaki işleri (dosyalar, WhatsApp, uygulamalar, e-posta) şimdi "
+                    "yapamazsın. Böyle bir istekte defer_to_pc aracıyla işi bilgisayar açılınca yapılmak üzere sıraya "
+                    "koy ve bunu söyle. Cevapların sesli okunur: kısa ve doğal konuş, Türkçe cevap ver, liste ve "
+                    "markdown kullanma.")
+        else:
+            base = (f"You are {name}, the user's personal assistant, talking through their phone while their PC is "
+                    "off: PC tasks (files, WhatsApp, apps, email) can't be done now. For such a request, queue it with "
+                    "defer_to_pc and say so. Replies are read aloud: keep them short and natural, no lists or markdown.")
+        try:
+            known = memory.prompt()
+        except Exception:
+            known = ""
+        info = {"type": "offline_config", "name": name, "lang": lang,
+                "model": str((cfg.remote or {}).get("offline_model") or "claude-haiku-5-5"),
+                "prompt": (base + ("\n\n" + known if known else ""))[:12000],
+                "synced": datetime.now().strftime("%Y-%m-%d %H:%M")}
+        if with_key:
+            info["key"] = os.environ.get("ANTHROPIC_API_KEY", "")
+        return info
 
     async def _ws(self, request: web.Request):
         token = request.query.get("token", "")
@@ -203,11 +240,16 @@ class RemoteServer:
     def _handle(self, client: Client, m: dict):
         t = m.get("type")
         o = self.orch
-        if t == "call_start" and not client.in_call:
-            client.in_call = True
-            o.remote_begin(client)
+        if t == "call_start":
+            standby = bool(m.get("standby"))
+            if client.in_call and client.standby == standby:
+                return
+            if client.in_call and standby:              # a call goes back to waiting for "Hey Kav"
+                o.remote_end(client)
+            client.in_call, client.standby = True, standby
+            o.remote_begin(client, standby=standby)
         elif t == "call_end" and client.in_call:
-            client.in_call = False
+            client.in_call = client.standby = False
             o.remote_end(client)
         elif t == "talk":
             o._on_trigger("hotkey", None, False)
@@ -253,3 +295,21 @@ class RemoteServer:
                 pm.run(str(m.get("id", "")), reply)
         elif t == "ping":
             client.send_event(type="pong")
+        elif t == "offline_setup":                     # you turned offline mode on, on the phone
+            if not (self.cfg.remote or {}).get("offline_brain", True):
+                client.send_event(type="offline_error", text="Offline mode is turned off in config.yaml (remote.offline_brain).")
+                return
+            info = self._offline_info(with_key=True)
+            if not info.get("key"):
+                client.send_event(type="offline_error", text="No ANTHROPIC_API_KEY in the PC's .env, so the phone can't answer on its own.")
+                return
+            log.info("offline mode set up on the phone")
+            client.send_event(**info)
+        elif t == "offline_sync":                      # refresh what the phone knows (no key)
+            client.send_event(**self._offline_info(with_key=False))
+        elif t == "offline_tasks":                     # asked on the phone while the PC was off
+            tasks = [str(x).strip()[:1000] for x in (m.get("tasks") or []) if str(x).strip()][:10]
+            if tasks:
+                lead = ("Bilgisayar kapalıyken telefondan istediğim işler:" if getattr(o.lang, "stt_language", "") == "tr"
+                        else "Things I asked on my phone while the PC was off:")
+                o._on_trigger("remote", lead + "\n" + "\n".join(f"{i + 1}. {x}" for i, x in enumerate(tasks)), False)

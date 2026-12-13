@@ -12,7 +12,8 @@ out of what gets transcribed.
 During a phone call (`external = True`) the local microphone is ignored and frames come
 from the phone via push_external(). The voice profile is not applied then (the phone's mic
 sounds different, and the caller is already authenticated); instead any speech in idle mode
-starts a turn (`on_voice`), like talking on a call.
+starts a turn (`on_voice`), like talking on a call. In phone standby (`standby = True`) the
+phone only listens for "Hey Kav": the wake word is needed again, still without the voice profile.
 """
 from __future__ import annotations
 
@@ -139,6 +140,7 @@ class AudioRouter:
         self.on_burst: Callable[[np.ndarray], None] | None = None   # short speech bursts while idle
         self.on_voice: Callable[[], None] | None = None   # speech started while idle (phone calls)
         self.external = False                 # True during a phone call: frames come from push_external()
+        self.standby = False                  # phone standby: only the wake word starts a turn
         self._vad_run = 0
         self._q: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
         self._mode = self.MODE_OFF
@@ -188,9 +190,10 @@ class AudioRouter:
             except queue.Full:
                 pass
 
-    def set_external(self, on: bool):
+    def set_external(self, on: bool, standby: bool = False):
         with self._lock:
             self.external = on
+            self.standby = bool(on and standby)
             self._recorder, self._rec_done, self._mode = None, None, self.MODE_OFF
             self._burst, self._burst_quiet, self._vad_run = [], 0, 0
         while not self._q.empty():          # don't mix the two sources
@@ -267,7 +270,7 @@ class AudioRouter:
                         cb(result, rec.audio())
 
     def _wake_frame(self, frame: np.ndarray, level: float):
-        if self.external:
+        if self.external and not self.standby:
             # phone call: no wake word needed, speech itself starts the turn
             loud = level > max(self._noise * 3.0, 350.0)
             self._vad_run = self._vad_run + 1 if loud else 0
@@ -281,7 +284,7 @@ class AudioRouter:
                 if self.wake_detector.process(frame):
                     self.wake_detector.reset()
                     recent = np.concatenate(list(self._history)[-20:])
-                    if self.voiceprint is None or self.voiceprint.is_user(recent, slack=0.05):
+                    if self.voiceprint is None or self.external or self.voiceprint.is_user(recent, slack=0.05):
                         self._burst, self._burst_quiet = [], 0
                         if self.on_wake:
                             self.on_wake()
@@ -295,7 +298,7 @@ class AudioRouter:
                     if sc >= 0.4 * thr and self.on_burst is not None and now - self._near_miss > 2.0:
                         self._near_miss = now
                         log.info("wake word near miss (score %.2f): asking Whisper", sc)
-                        self.on_burst(np.concatenate(list(self._history)[-25:]))
+                        self._burst_out(np.concatenate(list(self._history)[-25:]))
             except Exception:  # never let a detector bug kill the mic thread
                 log.exception("wake word detector failed")
 
@@ -316,4 +319,10 @@ class AudioRouter:
             burst = np.concatenate(self._burst)
             self._burst, self._burst_quiet = [], 0
             if speech_frames >= 5:   # ignore clicks / coughs shorter than ~0.4 s
-                self.on_burst(burst)
+                self._burst_out(burst)
+
+    def _burst_out(self, audio: np.ndarray):
+        if self.external:          # the phone's mic: the voice profile (made with the PC's mic) is skipped
+            self.on_burst(audio, False)
+        else:
+            self.on_burst(audio)

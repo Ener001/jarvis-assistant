@@ -100,10 +100,11 @@ class VoiceWake:
         threading.Thread(target=self._run, name="voice-wake", daemon=True).start()
         log.info("Voice wake ready (%s), names: %s", self.model_name, self.names)
 
-    def submit(self, audio: np.ndarray):
-        """Called from the audio thread; drops bursts if we're behind."""
+    def submit(self, audio: np.ndarray, check_voice: bool = True):
+        """Called from the audio thread; drops bursts if we're behind. check_voice=False: the phone's mic
+        (already paired), where the voice profile recorded with the PC's mic doesn't fit."""
         try:
-            self._q.put_nowait(audio)
+            self._q.put_nowait((audio, check_voice))
         except queue.Full:
             pass
 
@@ -120,9 +121,9 @@ class VoiceWake:
 
     def _run(self):
         while True:
-            audio = self._q.get()
+            audio, check_voice = self._q.get()
             try:
-                score = self.vp.score(audio)
+                score = self.vp.score(audio) if check_voice else 1.0
                 if score < self.vp.threshold:
                     log.debug("burst ignored: speaker score %.2f", score)
                     continue

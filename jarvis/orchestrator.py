@@ -981,9 +981,18 @@ class Orchestrator:
         self.speaker.say(self.lang.t(key, name=name, text=text or self.lang.t("wa_no_preview")))
 
     # ------------------------------------------------------------ phone calls (engine loop)
-    def remote_begin(self, client):
+    def remote_begin(self, client, standby: bool = False):
         if self.call is not None and self.call is not client:
             self.remote_end(self.call)
+        if standby:
+            # the phone listens for "Hey Kav": its mic replaces the PC's, nothing is said until you call Kav
+            self.call = client
+            self.player.remote = client
+            self.router.set_external(True, standby=True)
+            if self.state == State.IDLE:
+                self.set_state(State.IDLE)           # wake mode on the phone's audio
+            log.info("phone standby: listening for the wake word")
+            return
         from .tools.whatsapp import RELAY
         if RELAY.active:
             # Jarvis is on a WhatsApp call: the phone only joins to talk in it, don't cancel that call
@@ -997,7 +1006,7 @@ class Orchestrator:
         self.call = client
         self.player.stop()
         self.player.remote = client
-        self.router.set_external(True)
+        self.router.set_external(True, standby=False)
         if self.state != State.LOADING:
             self.set_state(State.IDLE)               # the interrupted turn is cancelled
         log.info("phone call started")

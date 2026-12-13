@@ -15,7 +15,7 @@ const PALETTE = {           // same colours as the desktop orb (jarvis/ui/orb.py
   error:     ["#ff3b5c", "#ff8a3d", 0.050, 0.5],
 };
 const LABEL = { idle: "Ready", listening: "Listening", thinking: "Thinking", speaking: "Speaking",
-                confirm: "Waiting for your OK", loading: "Starting up", offline: "Offline" };
+                confirm: "Waiting for your OK", loading: "Starting up", offline: "Offline", error: "Problem" };
 
 // ---------------------------------------------------------------- pairing token
 let token = null;
@@ -40,6 +40,12 @@ let barge = localStorage.getItem("jarvis_barge") !== "0";
 // A WhatsApp call Jarvis placed (PC tells us): you can talk in it too, take it over, or end it.
 let wa = { active: false, name: "", talk: false, source: "", takeover: false };
 let pre = [], loudRun = 0;
+// "Hey Kav" standby: the mic goes to the PC, which waits for the wake word. While Kav is idle only speech is
+// sent (with half a second before it and 1.6 s after), so standing by costs little data.
+let standby = false, sbNoise = 0.003, sbHang = 0, sbPre = [];
+// Offline: the PC doesn't answer, so the phone answers by itself (offline.js), if that was set up.
+let offline = false;
+const OFF = window.KavOffline;
 // How much of Jarvis's own voice comes back into the mic (mic level / playback level), learned while it speaks.
 // It changes with the room, the volume and the camera (Android switches to a more sensitive mic when the camera
 // is on), so a fixed ratio took the echo for you talking and cut Jarvis off.
@@ -61,16 +67,28 @@ function setState(s) {
 }
 
 function updateButtons() {
-  $("conn").className = connected ? "on" : "";
-  $("conn").querySelector("span").textContent = connected ? (inCall ? "in call" : "connected") : "offline";
-  $("menuBtn").disabled = !connected;
+  $("conn").className = connected ? "on" : (offline ? "solo" : "");
+  $("conn").querySelector("span").textContent = connected ? (inCall ? (standby ? "waiting for “Hey Kav”" : "in call") : "connected")
+    : (offline ? "PC off · Kav on the phone" : "offline");
+  $("menuBtn").disabled = false;
+  const offWake = offline && wakeSolo;
+  $("sb").disabled = !connected && !(offline && OFF.canListen());
+  $("sb").classList.toggle("on", (connected && inCall && standby) || offWake);
+  $("sb").textContent = ((connected && inCall && standby) || offWake) ? "👂 Hey Kav: on" : "👂 Hey Kav";
+  showDeferred();
+  if (offline) {                                 // the PC is off: Kav on the phone
+    $("call").disabled = false; $("call").textContent = "🎙 Talk"; $("call").classList.remove("hang");
+    for (const id of ["talk", "text", "send"]) $(id).disabled = false;
+    $("mute").disabled = true; $("vid").disabled = $("hands").disabled = true;
+    return;
+  }
   $("vid").disabled = $("hands").disabled = !connected;
   $("vid").classList.toggle("on", camVideo); $("hands").classList.toggle("on", camHands);
   $("vid").textContent = camVideo ? "📹 Video: on" : "📹 Video call";
   $("hands").textContent = camHands ? "✋ Hand menu: on" : "✋ Hand menu";
   $("call").disabled = !connected;
-  $("call").textContent = inCall ? "Hang up" : "Call";
-  $("call").classList.toggle("hang", inCall);
+  $("call").textContent = inCall && !standby ? "Hang up" : "Call";
+  $("call").classList.toggle("hang", inCall && !standby);
   for (const id of ["talk", "mute", "text", "send"]) $(id).disabled = !inCall;
   $("spk").textContent = speaker ? "🔊 Speaker" : "📞 Earpiece";
   const hear = listen !== "0";
@@ -98,7 +116,11 @@ function connect() {
   ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
-    connected = true; retry = 1000; updateButtons();
+    connected = true; retry = 1000;
+    if (offline) { offline = false; OFF.sleep(); setState("idle"); toast("The PC is back — Kav runs on the PC again"); }
+    updateButtons();
+    if (OFF.configured()) send({ type: "offline_sync" });   // what Kav knows about you, for the next time
+    if (localStorage.getItem("kav_standby") === "1" && !inCall && ctx && ctx.state === "running") startCall(true);
     if (listen !== null) send({ type: "listen_calls", on: listen !== "0" });
     if (camStream) sendCamState();                 // reconnected while the camera is on
     startLocation();
@@ -107,8 +129,14 @@ function connect() {
   ws.onclose = (e) => {
     const wasCall = inCall;
     connected = false; ws = null;
+    const keep = standby;
     if (inCall) endCall(false);
-    setState("offline"); updateButtons();
+    if (keep) localStorage.setItem("kav_standby", "1");     // listen again once the PC is back
+    if (OFF.configured() && !offline) {                       // the PC doesn't answer: Kav on the phone
+      offline = true; setState("idle");
+      if (localStorage.getItem("kav_wake_solo") === "1") wakeSolo = OFF.wake(true);
+    } else if (!offline) setState("offline");
+    updateButtons();
     if (wasCall) toast("Call dropped — reconnecting…");
     setTimeout(connect, retry); retry = Math.min(retry * 2, 15000);
   };
@@ -182,6 +210,11 @@ function locateNow() {
 function onEvent(ev) {
   switch (ev.type) {
     case "locate": locateNow(); break;
+    case "offline_config":
+      if (OFF.setConfig(ev) && ev.key) toast("Offline mode is ready: Kav answers on the phone when the PC is off", 5000);
+      if ($("sheet").classList.contains("open")) renderMenu(lastMenu);
+      break;
+    case "offline_error": toast(ev.text, 6000); break;
     case "menu": renderMenu(ev); break;
     case "gesture_items": gItems = ev.items || []; break;
     case "gesture":
@@ -225,7 +258,11 @@ function onEvent(ev) {
 }
 
 // ---------------------------------------------------------------- call
-async function startCall() {
+async function startCall(sb = false) {
+  if (inCall) {                                   // switch between a call and standby
+    standby = sb; localStorage.setItem("kav_standby", sb ? "1" : "0");
+    send({ type: "call_start", standby: sb }); updateButtons(); return;
+  }
   try {
     ctx = ctx || new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
     await ctx.resume();
@@ -240,6 +277,14 @@ async function startCall() {
       if (!inCall || muted || !ws || ws.readyState !== 1) return;
       const relay = wa.active && wa.talk && wa.source === "phone";   // our mic goes into the WhatsApp call
       if (relay) { pre = []; ws.send(e.data); return; }               // talking in the call: always send (playback is turned down)
+      if (standby && state === "idle" && ctx.currentTime >= nextTime + echoTail) {
+        const v = frameRms(e.data), loud = v > Math.max(sbNoise * 3, 0.008);
+        if (loud) { for (const f of sbPre) ws.send(f); sbPre = []; sbHang = 20; ws.send(e.data); return; }
+        sbNoise = Math.min(0.02, sbNoise * 0.97 + v * 0.03);
+        if (sbHang > 0) { sbHang--; ws.send(e.data); return; }
+        sbPre.push(e.data); if (sbPre.length > 6) sbPre.shift();
+        return;
+      }
       if (ctx.currentTime < nextTime + echoTail) {                    // something is playing on this phone
         // only a voice clearly louder than the playback's echo counts as you talking
         const v = frameRms(e.data), echo = rms(outAnalyser);
@@ -270,8 +315,10 @@ async function startCall() {
       outGain = ctx.createGain(); outAnalyser = ctx.createAnalyser(); outAnalyser.fftSize = 512;
       outGain.connect(outAnalyser); outAnalyser.connect(ctx.destination);
     }
-    inCall = true; muted = false; leak = 0; updateButtons();
-    send({ type: "call_start" });
+    inCall = true; muted = false; leak = 0; standby = sb; sbHang = 0; sbPre = [];
+    localStorage.setItem("kav_standby", sb ? "1" : "0");
+    updateButtons();
+    send({ type: "call_start", standby: sb });
     try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
   } catch (err) {
     console.error(err);
@@ -283,7 +330,8 @@ async function startCall() {
 
 function endCall(notify = true) {
   if (notify) send({ type: "call_end" });
-  inCall = false;
+  inCall = false; standby = false;
+  if (notify) localStorage.setItem("kav_standby", "0");
   stopPlayback();
   if (micNode) { micNode.port.onmessage = null; micNode.disconnect(); micNode = null; }
   if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
@@ -393,9 +441,24 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- controls
-$("call").onclick = () => (inCall ? endCall() : startCall());
+$("call").onclick = () => {
+  if (offline) return OFF.busy() ? OFF.stop() : OFF.listen();
+  if (inCall && !standby) endCall(); else startCall(false);
+};
 $("talk").onclick = () => {                     // while Jarvis speaks: stop it and listen to you
+  if (offline) return OFF.busy() ? OFF.stop() : OFF.listen();
   if (state === "speaking") { stopPlayback(); send({ type: "barge_in" }); } else send({ type: "talk" });
+};
+let wakeSolo = false;
+$("sb").onclick = () => {                       // "Hey Kav" standby
+  if (offline) {
+    wakeSolo = OFF.wake(!wakeSolo); localStorage.setItem("kav_wake_solo", wakeSolo ? "1" : "0");
+    if (wakeSolo) toast("Say “Hey Kav” — the phone listens while this app is open", 4000);
+    return updateButtons();
+  }
+  if (inCall && standby) { endCall(); return; }
+  startCall(true);
+  toast("Say “Hey Kav” — keep this app open (the screen stays on)", 4000);
 };
 $("barge").onclick = () => {
   barge = !barge; localStorage.setItem("jarvis_barge", barge ? "1" : "0"); updateButtons();
@@ -411,7 +474,10 @@ $("waTake").onclick = async () => {
   send({ type: "wa_takeover" });
 };
 $("waEnd").onclick = () => { if (confirm(`End the WhatsApp call with ${wa.name}?`)) send({ type: "wa_end" }); };
-$("orb").onclick = () => { if (inCall) send({ type: "talk" }); };
+$("orb").onclick = () => {
+  if (offline) return OFF.busy() ? OFF.stop() : OFF.listen();
+  if (inCall) send({ type: "talk" });
+};
 $("mute").onclick = () => { muted = !muted; updateButtons(); };
 $("spk").onclick = async () => {
   speaker = !speaker; localStorage.setItem("jarvis_speaker", speaker ? "1" : "0"); updateButtons();
@@ -427,7 +493,7 @@ $("deny").onclick = () => send({ type: "confirm", ok: false });
 $("ask").onsubmit = (e) => {
   e.preventDefault();
   const t = $("text").value.trim();
-  if (t) { send({ type: "text", text: t }); $("text").value = ""; $("text").blur(); }
+  if (t) { offline ? OFF.ask(t) : send({ type: "text", text: t }); $("text").value = ""; $("text").blur(); }
 };
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState === "visible" && inCall) {   // the OS drops the lock when hidden
@@ -597,10 +663,31 @@ window.addEventListener("resize", () => { if (camStream) sendCamState(); drawRin
 
 // ---------------------------------------------------------------- the PC's tray menu (☰)
 const openSubs = new Set();
+let lastMenu = { status: "", items: [] };
+function phoneItems(box) {                       // offline mode lives on the phone, so it's shown here too
+  const d = document.createElement("div"); d.className = "msec"; d.textContent = "THIS PHONE"; box.appendChild(d);
+  const on = OFF.configured(), info = OFF.info();
+  const b = document.createElement("button");
+  b.className = "mi" + (on ? " on" : "");
+  const tip = on ? `When the PC is off, Kav answers here (${esc(info.model)}, synced ${esc(info.synced || "?")}). ` +
+                   "Your API key is kept on this phone." :
+                   "Kav answers on the phone when the PC is off. Turning it on copies the API key from the PC to this phone.";
+  b.innerHTML = `<span class="ic">☁</span><span class="tx">Offline mode<span class="tip">${tip}</span></span><span class="sw"></span>`;
+  b.onclick = () => {
+    if (on) { if (confirm("Turn offline mode off and remove the API key from this phone?")) { OFF.clear(); toast("Offline mode off"); renderMenu(lastMenu); } return; }
+    if (!connected) { toast("Turn it on while the PC is on and connected", 4000); return; }
+    send({ type: "offline_setup" });
+  };
+  box.appendChild(b);
+}
 function renderMenu(ev) {
-  $("mStatus").textContent = ev.status || "";
+  lastMenu = ev;
+  $("mStatus").textContent = offline ? "The PC is off — only the phone's own settings" : (ev.status || "");
   const box = $("mItems"); box.innerHTML = "";
-  if (!ev.items || !ev.items.length) { box.textContent = "The menu isn't available (restart Kav on the PC)."; return; }
+  if (offline || !ev.items || !ev.items.length) {
+    if (!offline) { const p = document.createElement("div"); p.className = "mi"; p.textContent = connected ? "Loading the PC's menu…" : "The PC isn't connected."; box.appendChild(p); }
+    phoneItems(box); return;
+  }
   const entry = (e, inSub) => {
     const b = document.createElement("button");
     b.className = "mi" + (e.checked ? " on" : "") + (inSub && e.kind === "toggle" ? " choice" : "");
@@ -628,8 +715,28 @@ function renderMenu(ev) {
       box.appendChild(s);
     }
   }
+  phoneItems(box);
 }
-$("menuBtn").onclick = () => { $("sheet").classList.add("open"); send({ type: "menu" }); };
+$("menuBtn").onclick = () => { $("sheet").classList.add("open"); renderMenu(lastMenu); send({ type: "menu" }); };
+
+// ---------------------------------------------------------------- jobs asked on the phone while the PC was off
+function showDeferred() {
+  const n = OFF.deferred().length, box = $("later");
+  box.style.display = n ? "block" : "none";
+  if (!n) return;
+  $("laterText").textContent = connected ? `${n} job${n > 1 ? "s" : ""} you asked while the PC was off: do ${n > 1 ? "them" : "it"} now?`
+                                         : `${n} job${n > 1 ? "s" : ""} waiting for the PC`;
+  $("laterRun").style.display = connected ? "" : "none";
+}
+$("laterRun").onclick = () => { send({ type: "offline_tasks", tasks: OFF.deferred() }); OFF.clearDeferred(); showDeferred(); };
+$("laterDrop").onclick = () => { if (confirm("Forget these jobs?")) { OFF.clearDeferred(); showDeferred(); } };
+OFF.attach({
+  setState, toast, offline: () => offline, deferredChanged: showDeferred,
+  showYou: (t) => { $("you").textContent = t ? `“${t}”` : ""; },
+  showAnswer: (t) => { $("answer").innerHTML = markdown(t || ""); $("log").scrollTop = 1e9; },
+  status: (t) => { $("status").textContent = t || ""; },
+});
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 $("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.remove("open"); };
 
 setState("offline"); updateButtons(); connect();

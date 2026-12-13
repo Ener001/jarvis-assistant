@@ -121,6 +121,18 @@ microphone when the screen locks (the call screen keeps the screen awake).
 
 **Interrupting:** talk while Jarvis is speaking and it stops and listens to you (**🗣 Interrupt: on/off** button; tapping **Talk** while it speaks does the same). On the loudspeaker your voice has to be clearly louder than Jarvis's to count.
 
+### "Hey Kav" on the phone, and Kav with the PC off
+
+- **👂 Hey Kav**: the phone listens for the wake word instead of the PC's microphone (the PC does the
+  recognising, so it works as well as at the desk). While Kav is idle only speech is sent, so standing by costs
+  little data. Keep the app open: browsers can't listen with the screen off.
+- **Offline mode** (☰ → This phone → Offline mode, while the PC is on): when the PC is off or unreachable, the app
+  still opens (it's kept on the phone) and Kav answers by itself, calling the Claude API straight from the phone
+  with the phone's own speech recognition and voice. It can search the web, tell the weather and where you are, and
+  set timers (while the app is open). Anything that needs the PC (WhatsApp, files, apps…) is queued; when the PC
+  is back the app offers to do those jobs. Turning it on copies `ANTHROPIC_API_KEY` from the PC's `.env` to the
+  phone (kept in the browser's storage there; turning it off removes it). `remote.offline_brain: false` disables it.
+
 ## Calling people on WhatsApp
 
 "Call mum on WhatsApp and tell her I'll be late for dinner" (or "Annemi WhatsApp'tan ara, akşam yemeğine geç

@@ -185,6 +185,11 @@ remote:
   enabled: true
   port: 18765
   follow_up_s: 8                  # during a call, keep listening this long after each answer
+  # Offline mode: when the PC is off, the phone app answers by itself (Claude API straight from the phone, web
+  # search, weather, location, timers; PC tasks are queued for later). Turned on with a button on the phone, which
+  # then gets the API key from .env and keeps it on the phone. false = the button is refused.
+  offline_brain: true
+  offline_model: claude-haiku-5-5
 
 safety:
   shell_mode: confirm_writes      # confirm_all | confirm_writes | auto  (blocked commands never run)

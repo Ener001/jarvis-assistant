@@ -22,6 +22,11 @@
   #conn { font-size:13px; color:var(--dim); display:flex; align-items:center; gap:6px; }
   #conn i { width:8px; height:8px; border-radius:50%; background:#ff3b5c; display:inline-block; }
   #conn.on i { background:#2bffb8; }
+  #conn.solo i { background:#ffb02e; }
+  #sb.on { background:#1f5d8a; }
+  #later { display:none; margin:10px 18px; padding:12px; border-radius:12px; background:#101a33; border:1px solid #3a6df0; }
+  #later .row { margin-top:10px; } #later button { flex:1; padding:11px 0; font-size:14px; }
+  #laterRun { background:#3a6df0; }
   #stage { flex:0 0 auto; display:flex; flex-direction:column; align-items:center; padding-top:8px; }
   #orb { width:min(62vw,280px); height:min(62vw,280px); touch-action:manipulation; }
   #state { margin-top:2px; color:var(--dim); font-size:14px; letter-spacing:.06em; text-transform:uppercase; min-height:20px; }
@@ -127,6 +132,11 @@
   <div class="row"><button id="allow">Allow</button><button id="deny">Deny</button></div>
 </div>
 
+<div id="later">
+  <div id="laterText"></div>
+  <div class="row"><button id="laterRun">▶ Do it now</button><button id="laterDrop">Forget</button></div>
+</div>
+
 <div id="wa">
   <div>📞 WhatsApp call with <b id="waName"></b></div>
   <div class="row">
@@ -150,6 +160,7 @@
   <div class="row" style="margin-top:10px">
     <button id="vid" style="flex:1;padding:10px 0;font-size:14px" disabled>📹 Video call</button>
     <button id="hands" style="flex:1;padding:10px 0;font-size:14px" disabled>✋ Hand menu</button>
+    <button id="sb" style="flex:1;padding:10px 0;font-size:14px" disabled>👂 Hey Kav</button>
   </div>
   <form id="ask" autocomplete="off">
     <input type="text" id="text" placeholder="Type a message…" enterkeyhint="send" disabled>
@@ -158,6 +169,7 @@
 </div>
 <div id="toast"></div>
 <canvas id="ring"></canvas>
-<script src="/static/app.js?v=12"></script>
+<script src="/static/offline.js?v=1"></script>
+<script src="/static/app.js?v=13"></script>
 </body>
 </html>
