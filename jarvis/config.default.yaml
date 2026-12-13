@@ -307,11 +307,13 @@ routines:
 agent:
   # agent mode: a whole mission done on its own (websites, files, apps); asks before anything that sends / pays /
   # books / submits, and leaves passwords, codes and card details to you
+  backend: auto                   # auto = like Kav (Claude Pro subscription usage when Kav runs on it, no API cost)
+                                  # | pro | api. When the subscription is used up, it asks before using API tokens.
   model: claude-opus-5-5
   effort: high
-  max_steps: 60
+  max_steps: 60                   # tool steps per mission
   max_minutes: 30
-  max_cost_usd: 3                 # a mission stops and reports when it reaches this
+  max_cost_usd: 3                 # API only: a mission on API tokens stops and reports at this
 
 health:
   # Kav watches the PC in the background and says so once (not during games, full-screen video or focus mode):

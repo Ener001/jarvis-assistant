@@ -113,7 +113,9 @@ class Mission:
         self.current = 0
         self.note = ""
         self.steps = 0
-        self.cost = 0.0
+        self.cost = 0.0                                # API $ (the subscription path costs no API money)
+        self.tokens = 0
+        self.backend = "api"
         self.started = time.time()
         self.spoken = self.report = ""
         self.log: list[str] = []
@@ -131,7 +133,12 @@ class Mission:
         return (f"Mission: {self.goal[:120]} | {self.status} | step {done}: "
                 f"{self.plan[self.current - 1] if self.plan and 0 < self.current <= len(self.plan) else ''}"
                 f"{' (' + self.note + ')' if self.note else ''} | {self.steps} actions, "
-                f"{(time.time() - self.started) / 60:.0f} min, ~${self.cost:.2f}.{q}")
+                f"{(time.time() - self.started) / 60:.0f} min, {self.usage()}.{q}")
+
+    def usage(self) -> str:
+        if self.backend == "pro" and self.cost == 0:
+            return f"Claude subscription usage, ~{self.tokens // 1000}k tokens (no API cost)"
+        return f"~{self.tokens // 1000}k tokens, ~${self.cost:.2f} API"
 
     def _show(self):
         o = self.orch
@@ -199,72 +206,222 @@ class Mission:
         acfg = cfg.get("agent") or {}
         from . import memory
         from .tools import registry
+        from .llm.claude_code import ProUnavailable
         owner = (cfg.get("persona") or {}).get("owner_name", "") or "the user"
         tr = o.lang.stt_language == "tr"
         system = SYSTEM.format(assistant=cfg.assistant_name, owner=owner, now=time.strftime("%A %d %B %Y, %H:%M"),
                                language="Turkish" if tr else "English", memory=memory.prompt()[:3000] or "(nothing)")
-        tools = [registry.tools[n].spec() for n in ALLOWED if n in registry.tools]
-        tools += AGENT_TOOLS
-        tools += [{"type": "web_search_20260209", "name": "web_search", "max_uses": 8},
-                  {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 8, "max_content_tokens": 8000}]
-        model = acfg.get("model") or "claude-opus-5-5"
-        max_steps, max_min, max_cost = int(acfg.get("max_steps", 60)), float(acfg.get("max_minutes", 30)), \
-            float(acfg.get("max_cost_usd", 3))
-        client = anthropic.AsyncAnthropic()
-        messages: list[dict] = [{"role": "user", "content": f"Mission from {owner}: {self.goal}"}]
+        self.max_steps = int(acfg.get("max_steps", 60))
+        self.max_min = float(acfg.get("max_minutes", 30))
+        prompt = f"Mission from {owner}: {self.goal}"
         self.status = "running"
         self._show()
-        from .llm.claude import estimate_cost
         try:
-            while True:
-                await self._resume.wait()
-                if self.status == "stopped":
-                    break
-                over = ("steps" if self.steps >= max_steps else "time" if time.time() - self.started > max_min * 60
-                        else "budget" if self.cost >= max_cost else "")
-                if over:
-                    messages.append({"role": "user", "content": f"[The {over} limit is reached. Call finish now with "
-                                                                f"what you have and what is left.]"})
-                _trim_images(messages, keep=2)
-                async with client.messages.stream(model=model, max_tokens=16000, system=system, messages=messages,
-                                                  tools=tools, thinking={"type": "adaptive"},
-                                                  output_config={"effort": acfg.get("effort", "high")}) as stream:
-                    msg = await stream.get_final_message()
-                self.cost += estimate_cost(model, msg.usage)
-                messages.append({"role": "assistant", "content": msg.content})
-                if msg.stop_reason == "pause_turn":
-                    continue
-                if msg.stop_reason == "refusal":
-                    self.spoken, self.status = "Bu görevi yapamam." if tr else "I can't do this mission.", "failed"
-                    break
-                uses = [b for b in msg.content if b.type == "tool_use"]
-                if not uses:
-                    messages.append({"role": "user", "content": "[Continue the mission with your tools, or call finish.]"})
-                    continue
-                results, finished = [], False
-                for u in uses:
-                    args = u.input if isinstance(u.input, dict) else {}
-                    content, err = await self._tool(u.name, args, registry)
-                    if u.name == "finish":
-                        finished = True
-                    results.append({"type": "tool_result", "tool_use_id": u.id, "content": content, "is_error": err})
-                messages.append({"role": "user", "content": results})
-                if finished or self.status == "stopped":
-                    break
+            self.backend = self._backend()
+            if self.backend == "pro":
+                try:
+                    await self._run_pro(system, prompt, registry)
+                except ProUnavailable as e:
+                    why = {"limit": "Claude kullanım limitin doldu" if tr else "Your Claude usage is used up",
+                           "login": "Claude Code girişi gerekiyor" if tr else "Claude Code needs a sign-in",
+                           "cli": "Claude Code'a ulaşamadım" if tr else "Couldn't reach Claude Code"}[e.kind]
+                    log.warning("agent: subscription unavailable (%s): %s", e.kind, e.detail[:200])
+                    if self.status != "stopped" and self.status != "done" and await o.ctx.confirm(
+                            why + (". Görevi API tokenlarıyla (ücretli) bitireyim mi?" if tr else
+                                   ". Finish the mission with API tokens (paid)?")):
+                        self.backend = "api"
+                        await self._run_api(system, prompt + "\n\n[Earlier progress: " + "; ".join(self.log[-15:])
+                                            + "]", registry)
+                    elif self.status not in ("done", "stopped"):
+                        self.status, self.spoken = "failed", why + "."
+            else:
+                await self._run_api(system, prompt, registry)
         except asyncio.CancelledError:
             self.status = "stopped"
         except Exception as e:
             log.exception("agent mission failed")
             self.status, self.spoken = "failed", (f"Görev yarıda kaldı: {e}" if tr else f"The mission failed: {e}")[:200]
         finally:
+            if self.status in ("running", "waiting", "paused", "starting"):
+                self.status = "failed"
+                self.spoken = self.spoken or ("Görev bir sonuca varmadan bitti." if tr else "The mission ended without a result.")
             self._save()
             o.bus.status.emit("")
             o.agent_done(self)
 
+    def _backend(self) -> str:
+        """pro = the user's Claude subscription (usage, no API cost), api = API tokens. 'auto' follows Kav."""
+        b = str((self.orch.cfg.get("agent") or {}).get("backend", "auto")).lower()
+        if b in ("pro", "api"):
+            return b
+        return getattr(getattr(self.orch, "agent", None), "backend", "api")
+
+    async def _run_pro(self, system: str, prompt: str, registry):
+        """The mission on the subscription: one Claude Code run that uses Kav's tools (and the agent's own) through
+        the local tool bridge, until it calls finish."""
+        import os
+        from .llm.claude_code import CLI_MODELS, McpBridge, ProUnavailable, _AUTH, _LIMIT, find_claude
+        cfg, acfg = self.orch.cfg, self.orch.cfg.get("agent") or {}
+        exe = find_claude(cfg)
+        if not exe:
+            raise ProUnavailable("cli", "Claude Code isn't installed")
+        bridge = McpBridge(_MissionTools(self, registry))
+        bridge.ctx = self.orch.ctx
+        await bridge.start()
+        model = CLI_MODELS.get(acfg.get("model") or "claude-opus-5-5", "opus")
+        args = [exe, "-p", "--output-format", "stream-json", "--verbose",
+                "--system-prompt", system + "\n\nYour tools are named mcp__kav__<tool> (mcp__kav__update_plan, "
+                "mcp__kav__browser_read, mcp__kav__finish...); for the web you have WebSearch and WebFetch.",
+                "--tools", "WebSearch,WebFetch", "--mcp-config", bridge.mcp_config(), "--strict-mcp-config",
+                "--setting-sources", "", "--disable-slash-commands", "--allowedTools", "mcp__kav,WebSearch,WebFetch",
+                "--model", model, "--max-turns", str(self.max_steps + 15)]
+        effort = acfg.get("effort")
+        if effort:
+            args += ["--effort", str(effort)]
+        env = dict(os.environ)
+        for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
+            env.pop(k, None)                              # the subscription only: never API tokens from here
+        env.update(MCP_TOOL_TIMEOUT=str(3600 * 1000), MCP_TIMEOUT="30000", ENABLE_TOOL_SEARCH="false",
+                   MAX_MCP_OUTPUT_TOKENS="50000")
+        work = ROOT_DIR / "data" / "claude-code"
+        work.mkdir(parents=True, exist_ok=True)
+        proc = await asyncio.create_subprocess_exec(
+            *args, cwd=str(work), env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, limit=32 << 20,
+            creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+        err_lines: list[str] = []
+
+        async def drain():
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    return
+                err_lines.append(line.decode(errors="replace").rstrip())
+                del err_lines[:-40]
+        drainer = asyncio.create_task(drain())
+        log.info("agent mission on the Claude subscription (%s)", model)
+        try:
+            proc.stdin.write(prompt.encode("utf-8"))
+            await proc.stdin.drain()
+            proc.stdin.close()
+
+            async def read():
+                while True:
+                    raw = await proc.stdout.readline()
+                    if not raw:
+                        return None
+                    try:
+                        ev = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if ev.get("type") == "system" and ev.get("subtype") == "init" and \
+                            not any(str(x).startswith("mcp__kav__") for x in ev.get("tools") or []):
+                        raise ProUnavailable("cli", "the agent's tools didn't load in Claude Code")
+                    if ev.get("type") == "result":
+                        return ev
+            ev = await asyncio.wait_for(read(), self.max_min * 60 + 300)
+            if ev is None:
+                await asyncio.sleep(0.3)
+                text = "\n".join(err_lines)[-600:] or "Claude Code stopped"
+                kind = "limit" if _LIMIT.search(text) else "login" if _AUTH.search(text) else "cli"
+                if self.status != "done":
+                    raise ProUnavailable(kind, text)
+                return
+            u = ev.get("usage") or {}
+            self.tokens += sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens",
+                                                            "cache_read_input_tokens", "cache_creation_input_tokens"))
+            if ev.get("is_error") and self.status != "done":
+                text = str(ev.get("result") or "") + " " + str(ev.get("subtype") or "")
+                status = ev.get("api_error_status")
+                if status == 429 or _LIMIT.search(text):
+                    raise ProUnavailable("limit", text)
+                if status in (401, 403) or _AUTH.search(text):
+                    raise ProUnavailable("login", text)
+                if "max_turns" in text:
+                    self.status, self.spoken = "failed", "Adım sınırına ulaştım." if \
+                        self.orch.lang.stt_language == "tr" else "I hit the step limit."
+                    return
+                raise RuntimeError(text[:300])
+            if self.status != "done" and not self.spoken:      # ended without finish: its last words
+                self.spoken = str(ev.get("result") or "")[:400]
+                self.report = self.report or str(ev.get("result") or "")
+                self.status = "done" if self.spoken else "failed"
+        except asyncio.TimeoutError:
+            self.status, self.spoken = "failed", ("Süre sınırı doldu." if self.orch.lang.stt_language == "tr"
+                                                  else "The time limit was reached.")
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(proc.wait(), 5)       # reap it, so its pipes close cleanly
+            except Exception:
+                pass
+            drainer.cancel()
+            bridge.ctx = None
+            await bridge.stop()
+
+    async def _run_api(self, system: str, prompt: str, registry):
+        acfg = self.orch.cfg.get("agent") or {}
+        tr = self.orch.lang.stt_language == "tr"
+        tools = [registry.tools[n].spec() for n in ALLOWED if n in registry.tools]
+        tools += AGENT_TOOLS
+        tools += [{"type": "web_search_20260209", "name": "web_search", "max_uses": 8},
+                  {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 8, "max_content_tokens": 8000}]
+        model = acfg.get("model") or "claude-opus-5-5"
+        max_cost = float(acfg.get("max_cost_usd", 3))
+        client = anthropic.AsyncAnthropic()
+        messages: list[dict] = [{"role": "user", "content": prompt}]
+        from .llm.claude import estimate_cost
+        while True:
+            await self._resume.wait()
+            if self.status == "stopped":
+                break
+            over = ("steps" if self.steps >= self.max_steps else "time" if time.time() - self.started > self.max_min * 60
+                    else "budget" if self.cost >= max_cost else "")
+            if over:
+                messages.append({"role": "user", "content": f"[The {over} limit is reached. Call finish now with "
+                                                            f"what you have and what is left.]"})
+            _trim_images(messages, keep=2)
+            async with client.messages.stream(model=model, max_tokens=16000, system=system, messages=messages,
+                                              tools=tools, thinking={"type": "adaptive"},
+                                              output_config={"effort": acfg.get("effort", "high")}) as stream:
+                msg = await stream.get_final_message()
+            self.cost += estimate_cost(model, msg.usage)
+            u = msg.usage
+            self.tokens += (u.input_tokens or 0) + (u.output_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0)
+            messages.append({"role": "assistant", "content": msg.content})
+            if msg.stop_reason == "pause_turn":
+                continue
+            if msg.stop_reason == "refusal":
+                self.spoken, self.status = "Bu görevi yapamam." if tr else "I can't do this mission.", "failed"
+                break
+            uses = [b for b in msg.content if b.type == "tool_use"]
+            if not uses:
+                messages.append({"role": "user", "content": "[Continue the mission with your tools, or call finish.]"})
+                continue
+            results, finished = [], False
+            for u in uses:
+                args = u.input if isinstance(u.input, dict) else {}
+                content, err = await self._tool(u.name, args, registry)
+                if u.name == "finish":
+                    finished = True
+                results.append({"type": "tool_result", "tool_use_id": u.id, "content": content, "is_error": err})
+            messages.append({"role": "user", "content": results})
+            if finished or self.status == "stopped":
+                break
+
     async def _tool(self, name: str, args: dict, registry):
         o = self.orch
         tr = o.lang.stt_language == "tr"
+        await self._resume.wait()                          # paused: the next step waits here
+        if self.status == "stopped":
+            return "The user stopped the mission. Stop now.", True
         self.steps += 1
+        if self.steps > getattr(self, "max_steps", 60) and name not in ("finish", "update_plan"):
+            return "STEP LIMIT REACHED: call finish now with what you have and what is left.", True
         if name == "update_plan":
             self.plan = [_clean(s) for s in args.get("steps") or []][:12]
             self.current = int(args.get("current") or 1)
@@ -318,11 +475,30 @@ class Mission:
                              for i, s in enumerate(self.plan))
             (REPORTS / f"{self.id}.md").write_text(
                 f"# {self.goal}\n\nStatus: {self.status} · {self.steps} actions · "
-                f"{(time.time() - self.started) / 60:.0f} min · ~${self.cost:.2f}\n\n## Plan\n{plan}\n\n"
+                f"{(time.time() - self.started) / 60:.0f} min · {self.usage()}\n\n## Plan\n{plan}\n\n"
                 f"## Result\n{self.report or self.spoken}\n\n## Steps\n" + "\n".join(f"- {x}" for x in self.log),
                 encoding="utf-8")
         except Exception:
             log.debug("couldn't save the agent report", exc_info=True)
+
+
+class _MissionTools:
+    """What the Claude Code run of a mission may call: Kav's allowed tools and the agent's own (update_plan,
+    ask_user, checkpoint, hand_to_user, finish), all going through Mission._tool."""
+
+    def __init__(self, mission: Mission, registry):
+        self.mission, self.registry = mission, registry
+
+    def specs(self) -> list[dict]:
+        own = [self.registry.tools[n].spec() for n in ALLOWED if n in self.registry.tools]
+        return own + [dict(t) for t in AGENT_TOOLS]
+
+    async def execute(self, name: str, args, ctx):
+        try:
+            return await self.mission._tool(name, args if isinstance(args, dict) else {}, self.registry)
+        except Exception as e:
+            log.exception("agent tool %s failed", name)
+            return f"Tool error: {e!r}", True
 
 
 def _trim_images(messages: list[dict], keep: int = 2):

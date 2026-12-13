@@ -292,7 +292,7 @@ class Orchestrator:
             except Exception:
                 pass
         self.audit.write(tool="agent_mode", args={"goal": m.goal}, decision=m.status,
-                         result=f"{m.steps} actions, ~${m.cost:.2f}: {spoken[:200]}")
+                         result=f"{m.steps} actions, {m.usage()}: {spoken[:200]}")
         if spoken:
             self._speak_note(spoken)
 

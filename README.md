@@ -163,7 +163,8 @@ microphone when the screen locks (the call screen keeps the screen awake).
   when it must, and only while you aren't using them), asks you by voice when a choice is yours, always asks before
   anything that sends, pays, books, signs up or submits, and leaves passwords, codes, card details and CAPTCHAs to
   you ("devam" when done). Pages can't give it orders. Ends with a spoken summary and a full report
-  (data/agent/). Step / time / cost limits in `agent:`; a research mission costs roughly $0.5-1.
+  (data/agent/). It runs on your Claude subscription usage when Kav does (Claude Pro, no API cost; it asks
+  before switching to paid API tokens if the usage runs out). Step / time limits in `agent:`.
 - **Second brain** ("geçen ay ev sahibine ne yazmıştım?", "sözleşmede fesih süresi kaç gün?"): your documents,
   Kav's meeting and research notes and the WhatsApp messages it saw, in a local index; Kav searches it in several
   words and languages and says which file / date the answer came from. Cloud-only OneDrive files are never
