@@ -141,8 +141,200 @@ class Orchestrator:
             self.bus.notify.emit("Jarvis", f"I logged {n} error(s) since last time. Say \"fix yourself\" and I'll "
                                            "look into it (I'll ask before changing anything).")
 
+    # ------------------------------------------------------------ live interpreter
+    async def interpret_in_person(self, a: str, b: str, minutes: float = 30):
+        """Face to face: every sentence, in either language, is spoken again in the other one."""
+        from . import interpreter as it
+        icfg = self.cfg.get("interpreter") or {}
+        tr = it.Translator(icfg.get("model", "claude-haiku-5-5"))
+        rate = self.cfg.tts.get("rate", "+0%")
+        end, quiet_since = time.time() + 60 * float(minutes or 30), time.time()
+        self._interpreting = True
+        self.bus.status.emit(f"🌐 {it.NAMES.get(a, a)} ⇄ {it.NAMES.get(b, b)}")
+        try:
+            while time.time() < end and time.time() - quiet_since < 60 * float(icfg.get("idle_min", 3)):
+                audio = await self._listen(30, chime=False)
+                if audio is None:
+                    continue
+                self.set_state(State.THINKING)
+                text, lang = await asyncio.to_thread(it.transcribe_pair, self.stt, audio, a, b)
+                if not text or len(text) < 2:
+                    continue
+                if it.STOP.search(text):
+                    break
+                quiet_since = time.time()
+                dst = b if lang == a else a
+                out = await asyncio.to_thread(tr, text, lang, dst)
+                self.bus.transcript.emit(f"[{lang}] {text}")
+                self.bus.response.emit(f"[{dst}] {out}")
+                self.set_state(State.SPEAKING)
+                self.player.enqueue(await it.tts(out, dst, rate))
+                await self.player.wait_done()
+        finally:
+            self._interpreting = False
+            self.bus.status.emit("")
+            self.speaker.say("Çeviri kapandı." if self.lang.stt_language == "tr" else "Interpreter off.")
+            await self.speaker.wait_done()
+
+    def start_call_interpreter(self, mine: str, theirs: str, whatsapp: bool) -> str:
+        from . import interpreter as it
+        from .audio import devices
+        import soundcard as sc
+        if getattr(self, "call_interp", None) is not None:
+            self.call_interp.stop()
+        icfg, wcfg = self.cfg.get("interpreter") or {}, self.cfg.get("whatsapp") or {}
+        cur = devices.get_default(devices.CAPTURE, devices.CONSOLE)
+        mic = next((m.name for m in sc.all_microphones() if m.id == cur), "")
+        if "cable" in mic.lower():
+            raise RuntimeError("The default microphone is already Kav's cable; turn busy mode / the other "
+                               "interpreter off first.")
+        cable = wcfg.get("whatsapp_microphone", "CABLE Output")
+        self._interp_wa_mic = ""
+        if whatsapp:
+            from .tools.whatsapp import set_whatsapp_mic
+            self._interp_wa_mic = set_whatsapp_mic(cable)
+
+        def show(who, original, out):
+            self._call(self.bus.transcript.emit, f"{'🗣' if who == 'me' else '👂'} {original}")
+            self._call(self.bus.response.emit, out)
+        self.call_interp = it.CallInterpreter(self.stt, mine, theirs, mic, cable, wcfg.get("audio_device", "CABLE Input"),
+                                              icfg.get("model", "claude-haiku-5-5"), show,
+                                              self.cfg.tts.get("rate", "+0%")).start()
+        return mic
+
+    def stop_call_interpreter(self) -> int:
+        ci, self.call_interp = getattr(self, "call_interp", None), None
+        if ci is None:
+            return -1
+        ci.stop()
+        prev = getattr(self, "_interp_wa_mic", "")
+        if prev and "cable" not in prev.lower():
+            from .tools.whatsapp import set_whatsapp_mic
+            try:
+                set_whatsapp_mic(prev, True)
+            except Exception:
+                log.warning("couldn't give WhatsApp its microphone back", exc_info=True)
+        return ci.lines
+
+    # ------------------------------------------------------------ agent mode
+    def start_mission(self, goal: str):
+        from .agent import Mission
+        m = Mission(self, goal)
+        self.mission = m
+        self.ctx.extra["mission"] = m
+        m.task = asyncio.create_task(m.run())
+        return m
+
+    def ask_for_agent(self, m, question: str):
+        """The agent needs an answer: say the question and listen (now if Kav is free, else after this turn).
+        The next thing the user says goes to the agent."""
+        self._agent_q = m
+        tr = self.lang.stt_language == "tr"
+        text = ("Ajan soruyor: " if tr else "The agent asks: ") + question
+        self.bus.notify.emit("Agent", question)
+        if self.state == State.IDLE:
+            self._start_turn(self._agent_turn(text))
+        else:
+            self._notes.append(text + (" Cevabını söyle." if tr else " Tell me your answer."))
+
+    async def _agent_turn(self, text: str):
+        try:
+            await self._say_and_wait(text)
+            m = getattr(self, "_agent_q", None)
+            for _ in range(3):
+                if m is None or m.question == "":
+                    return
+                audio = await self._listen(25, chime=True)
+                if audio is None:
+                    continue
+                self.set_state(State.THINKING)
+                said = await self._transcribe(audio)
+                if said:
+                    self._deliver_agent_answer(said)
+                    return
+            if m is not None and m.question:
+                self.speaker.say("Cevabını sonra 'Hey Kav' deyip söyleyebilirsin." if self.lang.stt_language == "tr"
+                                 else "You can answer later: say 'Hey Kav' and tell me.")
+        finally:
+            if asyncio.current_task() is self._task:
+                self.set_state(State.IDLE)
+
+    def _deliver_agent_answer(self, said: str) -> bool:
+        m = getattr(self, "_agent_q", None)
+        if m is None or not m.question:
+            return False
+        self._agent_q = None
+        self.bus.transcript.emit(said)
+        low = said.casefold()
+        if any(w in low for w in ("görevi iptal", "ajanı durdur", "iptal et", "stop the mission", "cancel the mission")):
+            m.stop()
+            self.speaker.say("Görevi durdurdum." if self.lang.stt_language == "tr" else "Mission stopped.")
+        else:
+            m.answer(said)
+            self.speaker.say("Tamam, iletiyorum." if self.lang.stt_language == "tr" else "Got it.")
+        return True
+
+    def agent_done(self, m):
+        self.ctx.extra["mission"] = None
+        if getattr(self, "_agent_q", None) is m:
+            self._agent_q = None
+        tr = self.lang.stt_language == "tr"
+        spoken = m.spoken or {"stopped": "Görev durduruldu." if tr else "Mission stopped.",
+                              "failed": "Görev tamamlanamadı." if tr else "The mission didn't work out."}.get(m.status, "")
+        if m.report:
+            self.bus.response.emit(m.report[:4000])
+        self.bus.notify.emit("Agent", (spoken or m.status)[:240])
+        srv = self.ctx.extra.get("remote")
+        client = getattr(srv, "client", None)
+        if client is not None:
+            try:
+                client.send_event(type="notify", title="Agent", text=(spoken + "\n\n" + m.report)[:3000])
+            except Exception:
+                pass
+        self.audit.write(tool="agent_mode", args={"goal": m.goal}, decision=m.status,
+                         result=f"{m.steps} actions, ~${m.cost:.2f}: {spoken[:200]}")
+        if spoken:
+            self._speak_note(spoken)
+
+    def log_event(self, kind: str, who: str = ""):
+        ev = getattr(self, "_events", None)
+        if ev is not None:
+            ev.append((time.time(), kind, who))
+            del ev[:-300]
+
+    def away_summary(self, since: float) -> str:
+        """What happened since `since`, in one or two spoken sentences ('' when nothing did). Spoken as is,
+        never sent to the model."""
+        tr = self.lang.stt_language == "tr"
+        ev = [e for e in getattr(self, "_events", []) if e[0] >= since]
+        msgs = [w for _, k, w in ev if k == "message"]
+        calls = [w for _, k, w in ev if k == "call"]
+        strangers = sum(1 for _, k, _w in ev if k == "stranger")
+        parts = []
+        if msgs:
+            who = list(dict.fromkeys(msgs))[:3]
+            parts.append((f"{len(msgs)} mesaj geldi ({', '.join(who)})" if tr else
+                          f"{len(msgs)} message{'s' if len(msgs) > 1 else ''} came in ({', '.join(who)})"))
+        if calls:
+            parts.append((f"{', '.join(dict.fromkeys(calls))} aradı, not aldım" if tr else
+                          f"{', '.join(dict.fromkeys(calls))} called, I took a message"))
+        if strangers:
+            parts.append("bilgisayarının başına başka biri geçti, fotoğrafı telefonunda" if tr else
+                         "someone else sat at your PC; the photo is on your phone")
+        if not parts:
+            return ""
+        mins = max(1, round((time.time() - since) / 60))
+        head = f"Hoş geldin. {mins} dakikadır yoktun: " if tr else f"Welcome back. You were away {mins} minutes: "
+        return head + "; ".join(parts) + "."
+
+    def welcome_back(self, since: float):
+        text = self.away_summary(since)
+        if text:
+            self._speak_note(text)
+
     def announce_call_note(self, caller: str, outcome: str):
         """After Jarvis answered a call for the user: say who called and the message (when free)."""
+        self.log_event("call", caller)
         if len(outcome) > 300:
             outcome = outcome[:300].rsplit(" ", 1)[0] + "…"
         if self.state == State.IDLE and not getattr(self, "silent", False):
@@ -710,6 +902,7 @@ class Orchestrator:
         from .security import Guard
         self.guard = Guard(self)
         self._notes: list[str] = []           # things to say once Jarvis is free (finished background tasks)
+        self._events: list[tuple] = []        # (time, kind, who) for the welcome-back summary
         self.camera = None                    # vision.Camera while a video conversation is on
         self.router = AudioRouter(cfg.audio.input_device, on_level=self._on_mic_level)
         self.router.on_wake = lambda: self.trigger("wake")
@@ -755,6 +948,11 @@ class Orchestrator:
         from . import focus
         focus.configure(self.cfg)
         focus.say = lambda text: self._call(self._speak_note, text)
+        bc = self.cfg.get("brain") or {}
+        if bc.get("enabled", True):
+            from . import brain
+            self.brain = brain.Indexer(float(bc.get("every_min", 30))).start()
+            self.ctx.extra["brain"] = self.brain
         hc = self.cfg.get("health") or {}
         if hc.get("enabled", True):
             from . import health
@@ -1015,6 +1213,18 @@ class Orchestrator:
         if job["kind"] in RINGS:
             await self._ring(job)
             return
+        if job["kind"] == "routine":                  # a taught routine, on its schedule
+            from . import routines
+            r = routines.find(job.get("routine", ""))
+            if r is None:
+                self.bus.notify.emit("Routine", f"The routine '{job.get('routine')}' doesn't exist any more.")
+                return
+            self.bus.notify.emit("Routine", f"Running '{r['name']}' in 15 seconds…")
+            await asyncio.sleep(15)
+            while self.state != State.IDLE:            # not in the middle of a conversation
+                await asyncio.sleep(5)
+            self.trigger("remote", prompt="[Scheduled by the user earlier, not typed now] " + routines.instructions(r))
+            return
         from .tools import whatsapp as wa
         who = ", ".join(job["contacts"])
         self.bus.notify.emit("Scheduled", f"Starting the {job['kind']} with {who} in 15 seconds…")
@@ -1040,6 +1250,12 @@ class Orchestrator:
     # ------------------------------------------------------------ incoming WhatsApp messages
     def _on_wa_message(self, m: dict):
         """A new WhatsApp message: tray/phone notification, and read it out when Jarvis is free."""
+        self.log_event("message", m.get("name", ""))
+        if m.get("text") and (self.cfg.get("brain") or {}).get("whatsapp", True):
+            from . import brain
+            stamp = time.strftime("%Y-%m-%d %H:%M")
+            brain.add_note("whatsapp", f"{m['name']}|{stamp}|{hash(m['text']) & 0xffff}", f"WhatsApp {m['name']} {stamp}",
+                           f"{m['name']} ({stamp}): {m['text']}")
         inc = (self.cfg.get("whatsapp") or {}).get("incoming") or {}
         name, text = m["name"], (m["text"] or "").strip()
         if len(text) > 220:
@@ -1259,6 +1475,8 @@ class Orchestrator:
                 if not text:
                     return
                 spoken = self.stt.last_language
+                if getattr(self, "_agent_q", None) is not None and self._deliver_agent_answer(text):
+                    return
             else:   # typed / hotkey prompt, or a request re-read from the wake phrase
                 spoken = self._prompt_lang or guess_language(text, list(self.langs), self.main_lang.stt_language)
             self._prompt_lang = None
@@ -1298,7 +1516,11 @@ class Orchestrator:
             else:
                 answer = await self._ask_llm(text, with_screen or self._mentions_screen(text))
                 self._write_history(text, answer)
-            if self._follow_up_s() > 0:
+            nxt, self._after_turn = getattr(self, "_after_turn", None), None
+            if nxt is not None:                       # a mode a tool started (interpreter): runs in this turn
+                await self.speaker.wait_done()
+                await nxt()
+            elif self._follow_up_s() > 0:
                 await self._interaction(None, False, follow_up=True)
         except asyncio.CancelledError:
             raise

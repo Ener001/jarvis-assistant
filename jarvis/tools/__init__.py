@@ -130,5 +130,7 @@ registry = ToolRegistry()
 
 def load_builtin_tools() -> ToolRegistry:
     from .. import security  # noqa: F401  (security_mode tool)
-    from . import antivirus_tools, assist, background, brief, browser, camera_tools, desktop, dev, everyday, files, health_tools, meeting, memory_tools, places_tools, schedule_tools, screen_tools, self_tools, shell, whatsapp, whatsapp_inbox, whatsapp_incoming  # noqa: F401  (registration side effects)
+    from . import agent_tools, antivirus_tools, assist, background, brain_tools, brief, grow_tools, interpreter_tools, routine_tools, browser, camera_tools, desktop, dev, everyday, files, health_tools, meeting, memory_tools, places_tools, schedule_tools, screen_tools, self_tools, shell, whatsapp, whatsapp_inbox, whatsapp_incoming  # noqa: F401  (registration side effects)
+    from .. import self_grow
+    self_grow.load_all()                    # abilities Kav added to itself (data/skills/); broken ones skipped
     return registry

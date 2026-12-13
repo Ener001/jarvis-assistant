@@ -66,6 +66,11 @@ class ClaudeAgent:
         self.messages: list[dict] = []
         self.last_activity = 0.0
 
+    def refresh_tools(self):
+        """A skill was added / removed: the model sees the new tool list from the next request."""
+        extra = [t for t in self.tools if t.get("type", "").startswith("web_search")]
+        self.tools = self.registry.specs() + extra
+
     def reset(self):
         self.messages = []
 

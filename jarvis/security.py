@@ -1,6 +1,7 @@
 """Security mode: the webcam watches the desk.
 
 - You (face profile) walk away -> after `lock_after_s` the PC locks (Windows lock screen).
+- You come back -> what you missed: messages, calls Kav answered, anyone at your PC (spoken, `welcome_back`).
 - Someone else is at the PC while you're not there -> a photo is saved in data/security/ and sent to your phone
   (Jarvis phone app, when it's open) and the tray, at most once a minute.
 
@@ -95,6 +96,9 @@ class Guard:
             owner = any(f.is_owner for f in faces)
             strangers = [f for f in faces if not f.is_owner]
             if owner:
+                if locked and self.scfg.get("welcome_back", True):    # you're back: what you missed
+                    o = self.orch
+                    o._call(o.welcome_back, owner_seen_at)
                 owner_seen_at, locked = now, False
             elif owner_seen_at and not locked and now - owner_seen_at > lock_after \
                     and self.scfg.get("lock_when_away", True):
@@ -125,6 +129,7 @@ class Guard:
         when = time.strftime("%H:%M:%S")
         text = f"{'Someone' if n == 1 else f'{n} people'} at your PC ({when}), and it isn't you."
         self.alerts.append({"time": when, "photo": str(path)})
+        o.log_event("stranger")
         log.warning("security: %s Photo: %s", text, path)
         o.bus.notify.emit("Security", text)
         srv = o.ctx.extra.get("remote")

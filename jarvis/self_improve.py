@@ -30,7 +30,8 @@ WORK_DIR = DATA_DIR / "self_improve"
 LESSONS = DATA_DIR / "lessons.md"
 EDITABLE_DIRS = ("jarvis/", "browser_extension/")
 EDITABLE_EXT = (".py", ".js", ".html", ".css", ".yaml", ".md", ".json")
-NEVER_EDIT = {"jarvis/safety.py", "jarvis/security.py", "jarvis/self_improve.py", "jarvis/tools/self_tools.py"}
+NEVER_EDIT = {"jarvis/safety.py", "jarvis/security.py", "jarvis/self_improve.py", "jarvis/tools/self_tools.py",
+              "jarvis/self_grow.py", "jarvis/tools/grow_tools.py"}
 _LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ (ERROR|WARNING|CRITICAL) ([\w.]+): (.*)$")
 
 

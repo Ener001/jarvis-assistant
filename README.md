@@ -138,7 +138,7 @@ microphone when the screen locks (the call screen keeps the screen awake).
 
 ## Helping hands
 
-- **Screen helper** ("ekranımı izle, takılırsam yardım teklif et"): Kav glances at the screen now and then and offers
+- **Screen helper** (off by default, for privacy; "ekranımı izle, takılırsam yardım teklif et" turns it on): Kav glances at the screen now and then and offers
   help when you seem stuck (an error, a crash, a form you've been on for minutes): "I see X - shall I help?". It only
   offers; say yes and the screenshot goes along with your request. Each glance sends a downscaled screenshot to a
   small Claude model, only when the screen changed and you're at the PC; password / banking / login screens, games,
@@ -157,6 +157,32 @@ microphone when the screen locks (the call screen keeps the screen awake).
   reports trouble, or Windows waits for a restart. "Bilgisayarım nasıl?" gives the full check; "yer aç" cleans
   temporary files, the recycle bin and old big downloads, and "şu programı kapat" closes a hog. Clean-up and closing
   always ask first, showing what goes. `health:` in config.yaml.
+- **Agent mode** ("şu siteden cuma akşamı 2 kişilik sinema bileti bul", "en iyi 3 kulaklığı karşılaştır"): Kav
+  carries out a whole mission on its own while you keep talking or doing your thing. It plans first and shows the
+  plan live on the HUD and the phone (✓ / ▶), works in the browser in background tabs (the mouse and keyboard only
+  when it must, and only while you aren't using them), asks you by voice when a choice is yours, always asks before
+  anything that sends, pays, books, signs up or submits, and leaves passwords, codes, card details and CAPTCHAs to
+  you ("devam" when done). Pages can't give it orders. Ends with a spoken summary and a full report
+  (data/agent/). Step / time / cost limits in `agent:`; a research mission costs roughly $0.5-1.
+- **Second brain** ("geçen ay ev sahibine ne yazmıştım?", "sözleşmede fesih süresi kaç gün?"): your documents,
+  Kav's meeting and research notes and the WhatsApp messages it saw, in a local index; Kav searches it in several
+  words and languages and says which file / date the answer came from. Cloud-only OneDrive files are never
+  downloaded, password-like files and code folders are skipped. PDFs need the `pypdf` package. `brain:`.
+- **Live interpreter**: face to face ("Hollandaca çevirmen ol": each sentence, in either language, is spoken again
+  in the other; works from the phone app too; "çeviriyi kapat" ends it) and in calls on the PC ("bu aramada
+  çevirmenlik yap": the other side hears only Kav speaking your words in their language, and you hear theirs in
+  yours; headphones keep the two apart).
+- **Show once, Kav learns** ("izle, sana göstereyim" ... "tamam, bitti"): Kav notes what you do (windows, what you
+  click by its name, what you type into fields, shortcuts) and turns it into a routine it can run later or on a
+  schedule ("her pazartesi 9'da yap"). Password fields and banking / login windows are never recorded; steps that
+  send or submit ask first when the routine runs.
+- **Kav grows itself** ("kendine yazı tura ve zar atma özelliği ekle"): Claude writes a new skill, Kav tests it in
+  a separate process (it must load and pass its own self-test), shows you what it adds and what it may touch, and
+  switches it on after your yes, without a restart. Skills live in data/skills/; they can't touch Kav's safety,
+  security or self-repair code or any secrets, and a broken one is skipped. "Eklediğin özellikler" lists them.
+- **Welcome back**: with security mode on, when you come back to the PC Kav tells you what you missed (messages,
+  calls it took, anyone at your PC). **"Bu ne?"**: hold something up to the webcam and Kav says what it is and
+  what matters about it (model and specs, label info, what a medicine is for...), looking up details when needed.
 - **Photos into tasks**: 📷 on the phone (or "panodaki resme bak", "son indirdiğim faturaya bak" on the PC): Kav reads
   a poster, ticket, bill or note and offers to put dates in the calendar, payments as reminders and to-dos in a list.
   The calendar lives on this PC (Kav reminds you before each event, the morning brief lists them); it can also open

@@ -40,6 +40,7 @@ security:                         # tray -> Security mode (needs your face profi
   lock_after_s: 20                # you're out of view this long -> lock the PC
   stranger_grace_s: 4             # someone else in view this long while you're away -> photo alert
   alert_every_s: 60
+  welcome_back: true              # when you come back: messages, calls Kav took, anyone at your PC
 
 background:                       # long research tasks that run while you keep talking
   model: claude-sonnet-5-5        # half of Opus; web pages are most of the cost
@@ -283,6 +284,34 @@ self_improve:
   log_hours: 72                   # how far back to read the logs
   effort: high
   max_rounds: 25
+  skill_attempts: 4               # "kendine X özelliği ekle": tries to get a new skill through its test
+
+brain:
+  # Second brain: your documents (Documents, Desktop, Downloads + folders you add by voice), Kav's meeting and
+  # research notes and the WhatsApp messages it saw, in a local index (data/brain.db). Nothing is uploaded while
+  # indexing; a search hands only the best passages to the model. Cloud-only OneDrive files are never downloaded.
+  enabled: true
+  every_min: 30                   # look for new / changed files this often
+  whatsapp: true                  # keep incoming WhatsApp messages searchable
+
+interpreter:
+  # "Hollandaca çevirmen ol" (face to face) / "bu aramada çevirmenlik yap" (a call on the PC)
+  model: claude-haiku-5-5         # fast; one sentence takes ~1-1.5 s end to end
+  idle_min: 3                     # face to face: stops after this long without speech
+
+routines:
+  # "izle, sana göstereyim": Kav records what you do once and turns it into a routine it can run / schedule
+  max_min: 10                     # recording stops by itself after this long
+  model: claude-sonnet-5-5        # turns the recording into the routine
+
+agent:
+  # agent mode: a whole mission done on its own (websites, files, apps); asks before anything that sends / pays /
+  # books / submits, and leaves passwords, codes and card details to you
+  model: claude-opus-5-5
+  effort: high
+  max_steps: 60
+  max_minutes: 30
+  max_cost_usd: 3                 # a mission stops and reports when it reaches this
 
 health:
   # Kav watches the PC in the background and says so once (not during games, full-screen video or focus mode):
