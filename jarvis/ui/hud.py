@@ -1026,6 +1026,14 @@ class Hud(QObject):
         rows = []
         tr = str(self.cfg.get("language_mode", "tr")) == "tr"
         try:
+            from .. import focus
+            fr = focus.hud_row(tr)
+            if fr:
+                fr["color"] = QColor(fr["color"])
+                rows.append(fr)
+        except Exception:
+            log.debug("focus row", exc_info=True)
+        try:
             from ..tools import meeting
             r = meeting.current()
             if r is not None:

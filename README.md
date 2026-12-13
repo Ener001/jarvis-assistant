@@ -136,6 +136,27 @@ microphone when the screen locks (the call screen keeps the screen awake).
   notifications (with Allow / Deny for approvals) and location in the background. Install it from the phone page:
   ☰ → This phone → Install the Kav app.
 
+## Helping hands
+
+- **Screen helper** ("ekranımı izle, takılırsam yardım teklif et"): Kav glances at the screen now and then and offers
+  help when you seem stuck (an error, a crash, a form you've been on for minutes): "I see X - shall I help?". It only
+  offers; say yes and the screenshot goes along with your request. Each glance sends a downscaled screenshot to a
+  small Claude model, only when the screen changed and you're at the PC; password / banking / login screens, games,
+  meetings, focus and silent mode are skipped. `screen_help.enabled` in config.yaml.
+- **Reply ideas** ("bu mesaja ne cevap vereyim?"): four options for a message (the latest WhatsApp one, or one you
+  read out): 😏 sarcastic, 😘 flirty, 🙂 normal, 🎩 serious. Pick one and Kav sends it (after your OK).
+- **Windows and tabs by voice**: "Chrome'u sola al", "Word ile Chrome'u yan yana koy", "bu pencereyi diğer ekrana
+  taşı", "masaüstünü göster", "üçüncü sekmeyi kapat", "son kapattığım sekmeyi aç".
+- **PDFs**: "bu sayfayı PDF yap" (the browser's page, into Downloads), or Word / Excel / PowerPoint files (needs
+  Office), images (several = one PDF), text / HTML.
+- **Focus mode** ("50 dakika odaklanayım"): 25 + 5 minute blocks, Kav keeps quiet (WhatsApp is told at the break),
+  nudges you off YouTube / Instagram / games (strict: minimizes them), shows the time on the HUD, and sums up at the
+  end. It only looks at the window in front; nothing is blocked system-wide.
+- **Photos into tasks**: 📷 on the phone (or "panodaki resme bak", "son indirdiğim faturaya bak" on the PC): Kav reads
+  a poster, ticket, bill or note and offers to put dates in the calendar, payments as reminders and to-dos in a list.
+  The calendar lives on this PC (Kav reminds you before each event, the morning brief lists them); it can also open
+  an event in Outlook / Windows Calendar to save it there.
+
 ## Calling people on WhatsApp
 
 "Call mum on WhatsApp and tell her I'll be late for dinner" (or "Annemi WhatsApp'tan ara, akşam yemeğine geç

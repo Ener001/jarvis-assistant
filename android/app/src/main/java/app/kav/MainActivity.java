@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
     private boolean ttsReady;
     private SpeechRecognizer recognizer;
     private boolean loaded;
+    private android.webkit.ValueCallback<Uri[]> fileCb;    // the page's 📷 (photo for Kav)
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -189,6 +190,19 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public boolean onShowFileChooser(WebView v, android.webkit.ValueCallback<Uri[]> cb, FileChooserParams p) {
+                if (fileCb != null) fileCb.onReceiveValue(null);
+                fileCb = cb;
+                try {
+                    startActivityForResult(p.createIntent(), 7);
+                } catch (Exception e) {
+                    fileCb = null;
+                    return false;
+                }
+                return true;
+            }
+
+            @Override
             public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback cb) {
                 String home = KavService.Prefs.of(MainActivity.this).getString("url", "");
                 cb.invoke(origin, origin.startsWith(home) && has(Manifest.permission.ACCESS_FINE_LOCATION), false);
@@ -207,6 +221,15 @@ public class MainActivity extends Activity {
         }
         if (Build.VERSION.SDK_INT >= 33 && !has(Manifest.permission.POST_NOTIFICATIONS)) want.add(Manifest.permission.POST_NOTIFICATIONS);
         if (!want.isEmpty()) requestPermissions(want.toArray(new String[0]), 1);
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == 7 && fileCb != null) {
+            fileCb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            fileCb = null;
+        }
     }
 
     @Override

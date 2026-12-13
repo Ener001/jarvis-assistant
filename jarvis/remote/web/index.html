@@ -164,12 +164,14 @@
   </div>
   <form id="ask" autocomplete="off">
     <input type="text" id="text" placeholder="Type a message…" enterkeyhint="send" disabled>
+    <button type="button" id="photo" disabled aria-label="Photo">📷</button>
     <button type="submit" id="send" disabled>Send</button>
+    <input type="file" id="photoIn" accept="image/*" capture="environment" hidden>
   </form>
 </div>
 <div id="toast"></div>
 <canvas id="ring"></canvas>
 <script src="/static/offline.js?v=2"></script>
-<script src="/static/app.js?v=14"></script>
+<script src="/static/app.js?v=15"></script>
 </body>
 </html>

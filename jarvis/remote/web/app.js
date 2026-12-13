@@ -79,6 +79,7 @@ function updateButtons() {
   if (offline) {                                 // the PC is off: Kav on the phone
     $("call").disabled = false; $("call").textContent = "🎙 Talk"; $("call").classList.remove("hang");
     for (const id of ["talk", "text", "send"]) $(id).disabled = false;
+    $("photo").disabled = true;
     $("mute").disabled = true; $("vid").disabled = $("hands").disabled = true;
     return;
   }
@@ -89,7 +90,9 @@ function updateButtons() {
   $("call").disabled = !connected;
   $("call").textContent = inCall && !standby ? "Hang up" : "Call";
   $("call").classList.toggle("hang", inCall && !standby);
-  for (const id of ["talk", "mute", "text", "send"]) $(id).disabled = !inCall;
+  for (const id of ["talk", "mute"]) $(id).disabled = !inCall;
+  for (const id of ["text", "send"]) $(id).disabled = !connected;
+  $("photo").disabled = !connected;
   $("spk").textContent = speaker ? "🔊 Speaker" : "📞 Earpiece";
   const hear = listen !== "0";
   $("listen").textContent = hear ? "🎧 Hear calls: on" : "🎧 Hear calls: off";
@@ -487,6 +490,23 @@ $("listen").onclick = () => {
   const on = listen === "0";
   localStorage.setItem("jarvis_listen", on ? "1" : "0");
   send({ type: "listen_calls", on, user: true });
+};
+// ---------------------------------------------------------------- 📷 a photo for Kav (a poster, a bill, a note…)
+// Kav looks at it with what's typed in the box (or pulls out events, payments, to-dos and asks what to do).
+$("photo").onclick = () => $("photoIn").click();
+$("photoIn").onchange = async () => {
+  const f = $("photoIn").files[0]; $("photoIn").value = "";
+  if (!f) return;
+  try {
+    const bmp = await createImageBitmap(f);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", 0.85);
+    send({ type: "photo", jpg: url.slice(url.indexOf(",") + 1), text: $("text").value.trim() });
+    $("text").value = "";
+    $("you").textContent = "📷"; toast("Photo sent to Kav");
+  } catch (e) { toast(`Couldn't read the photo: ${e.message || e}`, 5000); }
 };
 $("allow").onclick = () => send({ type: "confirm", ok: true });
 $("deny").onclick = () => send({ type: "confirm", ok: false });

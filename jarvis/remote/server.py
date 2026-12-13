@@ -200,7 +200,7 @@ class RemoteServer:
         if not hmac.compare_digest(token.encode(), self.token.encode()):
             log.warning("phone connection with a wrong token refused")
             raise web.HTTPForbidden(text="bad token")
-        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1 << 20)
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8 << 20)
         await ws.prepare(request)
         await self.kick()                                # one phone at a time
         client = self.client = Client(ws, asyncio.get_running_loop())
@@ -304,6 +304,13 @@ class RemoteServer:
                 pm.run(str(m.get("id", "")), reply)
         elif t == "ping":
             client.send_event(type="pong")
+        elif t == "photo" and isinstance(m.get("jpg"), str) and len(m["jpg"]) < 8_000_000:
+            try:
+                jpg = base64.b64decode(m["jpg"])
+            except ValueError:
+                return
+            if jpg[:3] == b"\xff\xd8\xff":                 # a JPEG, nothing else
+                o.phone_photo(jpg, str(m.get("text", ""))[:2000])
         elif t == "offline_setup":                     # you turned offline mode on, on the phone
             if not (self.cfg.remote or {}).get("offline_brain", True):
                 client.send_event(type="offline_error", text="Offline mode is turned off in config.yaml (remote.offline_brain).")

@@ -56,6 +56,12 @@ def daily_brief(ctx, focus: str = "all") -> str:
         return "\n".join(rows) or "nothing scheduled"
     parts.append(_part("Scheduled", schedule))
 
+    def events():
+        from .assist import upcoming_events
+        return "\n".join(f"- {e['start'].replace('T', ' ')}: {e['title']}" + (f" @ {e['location']}" if e.get("location") else "")
+                         for e in upcoming_events(2))
+    parts.append(_part("Calendar (today and tomorrow)", events))
+
     def places():
         from .. import geo
         rs = geo.reminders()

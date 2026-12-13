@@ -282,6 +282,20 @@ self_improve:
   effort: high
   max_rounds: 25
 
+screen_help:
+  # Kav glances at the screen now and then (only when it changed, you're at the PC and Kav is idle) and offers help
+  # when you seem stuck: an error, a crash, a form you've been on for minutes. It only offers. Each glance sends a
+  # downscaled screenshot to the Claude API (a small model); password / banking / login screens, games, meetings,
+  # focus and silent mode are skipped. Also by voice: "ekranımı izle" / "screen helper off".
+  enabled: false
+  every_s: 30
+  model: claude-haiku-5-5
+  min_confidence: 0.75
+  cooldown_min: 5                 # at least this long between two offers
+
+focus:
+  distractions: []                # extra apps / sites that count as distractions (YouTube, Instagram, games... are built in)
+
 antivirus:
   # Kav warns you only about REAL threats: what Microsoft Defender detects (also scanning new downloads as they
   # arrive) and programs with a tampered signature, and explains what that threat does. Ask "is this program safe?",
