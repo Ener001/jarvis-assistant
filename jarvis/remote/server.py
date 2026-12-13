@@ -17,6 +17,7 @@ from ..audio.router import FRAME
 
 log = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).with_name("web")
+APK = Path(__file__).resolve().parents[2] / "android" / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
 CHUNK = 24000 // 2          # send speech in 0.5 s pieces so the phone can start playing sooner
 
 
@@ -117,6 +118,7 @@ class RemoteServer:
         app.router.add_static("/static/", WEB_DIR, show_index=False)
         app.router.add_get("/manifest.webmanifest", self._manifest)
         app.router.add_get("/sw.js", self._sw)          # keeps the app on the phone for when the PC is off
+        app.router.add_get("/kav.apk", self._apk)       # the Android app (android/, built with Gradle)
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
@@ -154,6 +156,13 @@ class RemoteServer:
     async def _sw(self, request):
         return self._no_cache(web.FileResponse(WEB_DIR / "sw.js",
                                                headers={"Content-Type": "text/javascript"}))
+
+    async def _apk(self, request):
+        apk = APK
+        if not apk.exists():
+            raise web.HTTPNotFound(text="The Kav Android app isn't built on this PC yet (see android/README.md).")
+        return web.FileResponse(apk, headers={"Content-Type": "application/vnd.android.package-archive",
+                                              "Content-Disposition": 'attachment; filename="Kav.apk"'})
 
     # ---- offline Kav: the phone answers by itself when the PC is off ------
     def _offline_info(self, with_key: bool) -> dict:

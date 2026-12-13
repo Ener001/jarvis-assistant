@@ -132,6 +132,9 @@ microphone when the screen locks (the call screen keeps the screen awake).
   set timers (while the app is open). Anything that needs the PC (WhatsApp, files, apps…) is queued; when the PC
   is back the app offers to do those jobs. Turning it on copies `ANTHROPIC_API_KEY` from the PC's `.env` to the
   phone (kept in the browser's storage there; turning it off removes it). `remote.offline_brain: false` disables it.
+- **Android app** (`android/`, see [android/README.md](android/README.md)): "Hey Kav" with the screen off, real
+  notifications (with Allow / Deny for approvals) and location in the background. Install it from the phone page:
+  ☰ → This phone → Install the Kav app.
 
 ## Calling people on WhatsApp
 

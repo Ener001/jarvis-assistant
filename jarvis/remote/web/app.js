@@ -679,6 +679,25 @@ function phoneItems(box) {                       // offline mode lives on the ph
     send({ type: "offline_setup" });
   };
   box.appendChild(b);
+  const item = (icon, label, tip, onclick, on) => {
+    const x = document.createElement("button");
+    x.className = "mi" + (on ? " on" : "");
+    x.innerHTML = `<span class="ic">${icon}</span><span class="tx">${label}<span class="tip">${tip}</span></span>` +
+                  (on !== undefined ? '<span class="sw"></span>' : "");
+    x.onclick = onclick; box.appendChild(x);
+  };
+  const N = window.KavNative;
+  if (N) {                                         // inside the Kav Android app
+    item("👂", "Listen when the app is closed", "“Hey Kav” with the screen off, notifications, location reminders.",
+         () => { N.setBackground(!N.background()); renderMenu(lastMenu); }, N.background());
+    if (!N.batteryOk()) item("🔋", "Don't let Android stop Kav", "Battery setting: lets Kav keep listening in the background.",
+                             () => N.batterySettings());
+  } else if (/Android/i.test(navigator.userAgent)) {
+    item("📲", "Install the Kav app", "Listens for “Hey Kav” with the screen off, real notifications. Then come back and tap “Open in the Kav app”.",
+         () => { location.href = "/kav.apk"; });
+    if (token) item("↗", "Open in the Kav app", "Pairs the app with this PC (once).",
+                    () => { location.href = `kav://pair?u=${encodeURIComponent(location.origin)}&t=${encodeURIComponent(token)}`; });
+  }
 }
 function renderMenu(ev) {
   lastMenu = ev;
@@ -736,6 +755,7 @@ OFF.attach({
   showAnswer: (t) => { $("answer").innerHTML = markdown(t || ""); $("log").scrollTop = 1e9; },
   status: (t) => { $("status").textContent = t || ""; },
 });
+if (window.KavNative && token) window.KavNative.pair(location.origin, token);   // the app's background listener uses it
 if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
 $("sheet").onclick = (e) => { if (e.target.id === "sheet") $("sheet").classList.remove("open"); };
 

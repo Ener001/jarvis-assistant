@@ -223,20 +223,43 @@
     return md.replace(/```[\s\S]*?```/g, "").replace(/[*_`#>]/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
              .replace(/https?:\/\/\S+/g, "").replace(/\n+/g, ". ").slice(0, 1500);
   }
-  function speak(text) {
-    if (!("speechSynthesis" in window) || !text) { ui.setState("idle"); afterSpeak(); return; }
-    stopSpeak();
-    const u = new SpeechSynthesisUtterance(plain(text));
+  // In the Android app (window.KavNative) the WebView has neither speech synthesis nor recognition: the app's
+  // own TextToSpeech / SpeechRecognizer do it and call back _spoken / _heard / _recEnd.
+  const Native = window.KavNative || null;
+  let nativeTalk = null;                         // what to do when the app's voice finishes
+  function say(text, done) {                     // -> false when there's no voice at all
+    if (Native) {
+      nativeTalk = done;
+      if (Native.speak(text, locale())) return true;
+      nativeTalk = null; return false;
+    }
+    if (!("speechSynthesis" in window)) return false;
+    const u = new SpeechSynthesisUtterance(text);
     u.lang = locale(); if (voice) u.voice = voice;
-    u.onstart = () => ui.setState("speaking");
-    u.onend = u.onerror = () => { ui.setState("idle"); afterSpeak(); };
+    u.onend = u.onerror = done;
     speechSynthesis.speak(u);
+    return true;
   }
-  function stopSpeak() { if ("speechSynthesis" in window) speechSynthesis.cancel(); }
-  function speaking() { return "speechSynthesis" in window && speechSynthesis.speaking; }
+  function speak(text) {
+    stopSpeak();
+    if (!text || !say(plain(text), () => { ui.setState("idle"); afterSpeak(); })) { ui.setState("idle"); afterSpeak(); return; }
+    ui.setState("speaking");
+  }
+  function stopSpeak() {
+    if (Native) { nativeTalk = null; Native.stopSpeak(); }
+    else if ("speechSynthesis" in window) speechSynthesis.cancel();
+  }
+  function speaking() { return Native ? !!nativeTalk : ("speechSynthesis" in window && speechSynthesis.speaking); }
 
   // ------------------------------------------------------------------ voice in (the phone's speech recognition)
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  // the app's recognizer, shaped like the browser's SpeechRecognition (one at a time)
+  let nativeRec = null;
+  class NativeSR {
+    start() { nativeRec = this; Native.listen(this.lang || locale()); if (this.onstart) this.onstart(); }
+    stop() { this.abort(); }
+    abort() { if (nativeRec !== this) return; nativeRec = null; Native.stopListen(); setTimeout(() => this.onend && this.onend(), 0); }
+  }
+  const SR = Native ? NativeSR : (window.SpeechRecognition || window.webkitSpeechRecognition);
   function fold(s) {             // same idea as jarvis/speech/voice_wake.py: Kav, Kaf, Cav, Jarvis, Çarvis…
     return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/ı/g, "i")
       .replace(/[cgqjç]/g, "k").replace(/[wfb]/g, "v").replace(/z/g, "s").replace(/y/g, "i").replace(/(.)\1+/g, "$1");
@@ -300,8 +323,7 @@
       if (rec === r) rec = null;
       if (heard !== null) {
         if (heard.split(/\s+/).length >= 2) ask(heard);
-        else { const u = new SpeechSynthesisUtterance(T("Yes?", "Efendim?")); u.lang = locale(); if (voice) u.voice = voice;
-               u.onend = u.onerror = () => listen(); speechSynthesis.speak(u); }
+        else if (!say(T("Yes?", "Efendim?"), () => listen())) listen();
       } else setTimeout(afterSpeak, 300);                     // the recognizer stops after a pause: start again
     };
     try { r.start(); } catch (_) { rec = null; }
@@ -312,5 +334,17 @@
     setConfig, clear, attach: (hooks) => { ui = hooks; }, ask, listen, stop, speak, stopSpeak, wake,
     deferred, clearDeferred, busy: () => busy || !!rec || speaking(), canListen: () => !!SR,
     sleep: () => { stop(); stopRec(); },
+    // callbacks from the Android app
+    _spoken: () => { const f = nativeTalk; nativeTalk = null; if (f) f(); },
+    _heard: (text, final) => {
+      const r = nativeRec; if (!r || !r.onresult) return;
+      r.onresult({ results: [Object.assign([{ transcript: text }], { isFinal: !!final })] });
+    },
+    _recEnd: (err) => {
+      const r = nativeRec; if (!r) return;
+      nativeRec = null;
+      if (err && r.onerror) r.onerror({ error: err });
+      if (r.onend) r.onend();
+    },
   };
 })();
