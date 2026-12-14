@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
+GAMES = ("league of legends", "valorant", "fortnite", "counter-strike", "roblox", "minecraft")   # never minimized
 DISTRACTIONS = ["youtube", "instagram", "tiktok", "twitter", " / x", "x.com", "reddit", "facebook", "netflix",
                 "twitch", "disney+", "prime video", "9gag", "steam", "epic games", "roblox", "minecraft",
                 "league of legends", "valorant", "fortnite", "counter-strike", "discord"]
@@ -209,10 +210,12 @@ def _run(s: Session, tr: bool):
                 s.drifts += 1
                 s.drift_log.append((time.strftime("%H:%M"), name))
                 left = int(s.left_s() // 60)
+                # a game is only reminded about, never minimized (no fiddling with a game's window)
+                game = any(g in name.lower() for g in GAMES)
                 _say((f"{name}? Odak modundasın, {left} dakika kaldı." if tr else
                       f"{name}? You're in focus mode, {left} minutes to go.") +
-                     ((" Kapatıyorum." if tr else " Minimizing it.") if s.strict else ""))
-                if s.strict:
+                     ((" Kapatıyorum." if tr else " Minimizing it.") if s.strict and not game else ""))
+                if s.strict and not game:
                     try:
                         import win32con
                         import win32gui

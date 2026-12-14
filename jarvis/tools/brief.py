@@ -117,3 +117,31 @@ def daily_brief(ctx, focus: str = "all") -> str:
         return "\n".join(f"- {f['text']}" for f in fs)
     parts.append(_part("Remembered facts about today", memory_hint))
     return "\n\n".join(p for p in parts if p)
+
+
+@registry.tool(
+    "morning_podcast",
+    "A short personal morning radio show in Kav's own voice ('sabah podcast'imi aç', 'günün özetini podcast gibi "
+    "anlat', and after a wake-up alarm). Returns today's facts (weather, schedule, reminders, night results, "
+    "messages) and the user's news topics. THEN: look up today's 1-2 top stories for each topic with web search, "
+    "and SPEAK it as one flowing piece of about the given length: a warm greeting with the date, the weather and "
+    "what to wear, the day's plan, the news (one or two sentences each, why it matters to the user), anything the "
+    "night agent finished, and a short upbeat sign-off. Spoken radio style: no lists, no markdown, no links, no "
+    "headlines read out; natural transitions.",
+    {})
+def morning_podcast(ctx) -> str:
+    pc = dict(ctx.cfg.get("podcast") or {})
+    topics = [str(t) for t in (pc.get("topics") or []) if str(t).strip()]
+    minutes = float(pc.get("minutes", 3) or 3)
+    facts = daily_brief(ctx, "morning")
+    night = ""
+    orch = ctx.extra.get("orch")
+    if orch is not None and hasattr(orch, "morning_briefing_text"):
+        try:
+            night = orch.morning_briefing_text(mark_read=True) or ""
+        except Exception:
+            log.debug("night results for the podcast failed", exc_info=True)
+    words = int(minutes * 140)                       # ~140 spoken words a minute
+    return (f"Make a ~{minutes:g}-minute morning podcast (about {words} words).\n"
+            f"News topics: {', '.join(topics) if topics else 'the most important general news of the day'}\n\n"
+            f"{facts}" + (f"\n\nNight agent results:\n{night}" if night else ""))

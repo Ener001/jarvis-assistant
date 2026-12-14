@@ -1,16 +1,17 @@
-"""Jarvis's right-click / tray menu: dark glass, cyan accents, icons, grouped sections, and a live status header."""
+"""Kav's right-click / tray menu, in the same night-sky colours as the phone app and the video-call picture:
+deep indigo glass, starlight text, one accent colour, icons, grouped sections, and a live status header."""
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget, QWidgetAction
 
-CYAN = "#23d5ff"
-ACCENTS = {"jarvis": ("#23d5ff", "35, 213, 255", "#2bffb8", "9, 13, 23"),          # accent, rgb, dot, bg
+CYAN = "#5CE1FF"
+ACCENTS = {"jarvis": ("#5CE1FF", "92, 225, 255", "#3DDC97", "7, 11, 26"),          # accent, rgb, dot, bg
            "private": ("#ff1f3d", "255, 31, 61", "#ff1f3d", "6, 0, 2"),
            "girlfriend": ("#ff5fa8", "255, 95, 168", "#ffc2e0", "20, 8, 16")}
-SECTION = {"jarvis": "#5f7aa6", "private": "#8a1a26", "girlfriend": "#b0628c"}
-_accent = dict(color=CYAN, dot="#2bffb8")
+SECTION = {"jarvis": "#8A94B8", "private": "#8a1a26", "girlfriend": "#b0628c"}
+_accent = dict(color=CYAN, dot="#3DDC97")
 ICON_FONT = "Segoe Fluent Icons"
 
 # Segoe Fluent Icons code points
@@ -22,42 +23,39 @@ G = {
 }
 
 def _style(rgb: str, bg: str) -> str:
-    return STYLE.replace("35, 213, 255", rgb).replace("35,213,255", rgb.replace(" ", "")).replace("9, 13, 23", bg)
+    return STYLE_T.replace("@RGB@", rgb.replace(" ", "")).replace("@BG@", bg.replace(" ", ""))
 
 
-STYLE = f"""
-QMenu {{
-    background: rgba(9, 13, 23, 240);
-    border: 1px solid rgba(35, 213, 255, 110);
-    border-radius: 14px;
-    padding: 6px 6px 8px 6px;
-    color: #e6edf7;
+STYLE_T = """
+QMenu {
+    background: rgba(@BG@,246);
+    border: 1px solid rgba(30,40,72,255);
+    border-radius: 16px;
+    padding: 8px 6px 10px 6px;
+    color: #E9EEFF;
     font-family: "Segoe UI Variable Text", "Segoe UI";
     font-size: 10pt;
     icon-size: 22px;
-}}
-QMenu::item {{
-    padding: 5px 16px 5px 8px;
-    margin: 1px 2px;
-    border-radius: 8px;
+}
+QMenu::item {
+    padding: 6px 18px 6px 8px;
+    margin: 1px 3px;
+    border-radius: 10px;
     border: 1px solid transparent;
-}}
-QMenu::item:selected {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(35,213,255,70), stop:1 rgba(35,213,255,18));
-    border: 1px solid rgba(35, 213, 255, 90);
-    color: #ffffff;
-}}
-QMenu::item:disabled {{ color: #4d5670; }}
-QMenu::icon {{ padding-left: 8px; }}
-QMenu::indicator {{ width: 0px; height: 0px; }}
-QMenu::separator {{
-    height: 1px;
-    margin: 6px 12px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(35,213,255,0), stop:0.5 rgba(35,213,255,120),
-                                stop:1 rgba(35,213,255,0));
-}}
-QMenu::right-arrow {{ width: 8px; height: 8px; }}
+}
+QMenu::item:selected {
+    background: rgba(@RGB@,34);
+    border: 1px solid rgba(@RGB@,70);
+    color: #FFFFFF;
+}
+QMenu::item:disabled { color: #4A5378; }
+QMenu::icon { padding-left: 8px; }
+QMenu::indicator { width: 0px; height: 0px; }
+QMenu::separator { height: 1px; margin: 7px 14px; background: rgba(30,40,72,255); }
+QMenu::right-arrow { width: 8px; height: 8px; }
+QToolTip { background: #0F1630; color: #E9EEFF; border: 1px solid #1E2848; padding: 6px 8px; border-radius: 8px; }
 """
+STYLE = _style("92, 225, 255", "7, 11, 26")
 
 
 def glyph_icon(code: str, on: bool | None = None, size: int = 40) -> QIcon:
@@ -95,7 +93,7 @@ class JarvisMenu(QMenu):
         self.setMinimumWidth(330)
         self._toggles: list = []
         self._sections: list = []
-        self._dot_color = "#2bffb8"
+        self._dot_color = "#3DDC97"
         self.aboutToShow.connect(self._refresh)
         # header: name + live status
         w = QWidget()
@@ -104,17 +102,17 @@ class JarvisMenu(QMenu):
         lay.setSpacing(1)
         top = QHBoxLayout()
         dot = QLabel("●")
-        dot.setStyleSheet("color:#2bffb8; font-size:9pt;")
+        dot.setStyleSheet("color:#3DDC97; font-size:9pt;")
         self._dot = dot
-        name = QLabel(".".join(title.upper()) + ".")
+        name = QLabel(title)
         self._name = name
-        name.setStyleSheet(f"color:{CYAN}; font: 600 13pt 'Segoe UI Variable Display'; letter-spacing: 3px;")
+        name.setStyleSheet("color:#E9EEFF; font: 700 15pt 'Segoe UI Variable Display';")
         top.addWidget(name)
         top.addStretch(1)
         top.addWidget(dot)
         lay.addLayout(top)
         self._status = QLabel("")
-        self._status.setStyleSheet("color:#8794ad; font-size:8.5pt;")
+        self._status.setStyleSheet("color:#8A94B8; font-size:9pt;")
         lay.addWidget(self._status)
         wa = QWidgetAction(self)
         wa.setDefaultWidget(w)
@@ -132,7 +130,7 @@ class JarvisMenu(QMenu):
         on = a.isChecked()
         a.setIcon(glyph_icon(code, on))
         hint = a.property("jarvis_hint") or ""
-        a.setText(f"{a.property('jarvis_label')}\t{hint + '    ' if hint else ''}{'● ON' if on else 'off'}")
+        a.setText(f"{a.property('jarvis_label')}\t{hint + '    ' if hint else ''}{'On' if on else 'Off'}")
 
     def set_theme(self, name: str):
         """jarvis (cyan) | private (red and black) | girlfriend (pink)."""
@@ -141,7 +139,8 @@ class JarvisMenu(QMenu):
         self.setStyleSheet(_style(rgb, bg))
         for sub in getattr(self, "_subs", []):
             sub.setStyleSheet(self.styleSheet())
-        self._name.setStyleSheet(f"color:{color}; font: 600 13pt 'Segoe UI Variable Display'; letter-spacing: 3px;")
+        self._name.setStyleSheet(f"color:{'#E9EEFF' if name == 'jarvis' else color}; "
+                                 "font: 700 15pt 'Segoe UI Variable Display';")
         self._dot_color = dot
         if self._status.text():
             self.set_status(self._status.text())
@@ -155,15 +154,15 @@ class JarvisMenu(QMenu):
 
     def set_status(self, text: str, color: str = "#2bffb8"):
         self._status.setText(text)
-        if color == "#2bffb8":                       # "online" green follows the theme
+        if color in ("#2bffb8", "#3DDC97"):          # "online" green follows the theme
             color = self._dot_color
         self._last_status = (text, color)
         self._dot.setStyleSheet(f"color:{color}; font-size:9pt;")
 
     def section(self, title: str) -> QWidgetAction:
-        lbl = QLabel(title.upper())
+        lbl = QLabel(title)
         self._sections.append(lbl)
-        lbl.setStyleSheet("color:#5f7aa6; font: 600 7.5pt 'Segoe UI'; letter-spacing: 2px; padding: 6px 14px 2px 14px;")
+        lbl.setStyleSheet("color:#8A94B8; font: 600 8.5pt 'Segoe UI Variable Text'; padding: 10px 14px 3px 14px;")
         wa = QWidgetAction(self)
         wa.setDefaultWidget(lbl)
         self.addAction(wa)

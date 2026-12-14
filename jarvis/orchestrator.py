@@ -1344,6 +1344,9 @@ class Orchestrator:
                                                 watch_downloads=bool(avc.get("watch_downloads", True)))
             self.av_watcher.start()
         self._scheduler_task = asyncio.create_task(self.scheduler.loop())
+        from .leave_alert import LeaveAlerts                 # "time to leave" for calendar events with a place
+        self.leave_alerts = LeaveAlerts(self)
+        self._leave_task = asyncio.create_task(self.leave_alerts.loop())
         self._morning_task = asyncio.create_task(self._morning_loop())
         mc = self.cfg.get("meeting") or {}
         if str(mc.get("auto", "offer")).lower() not in ("off", "false", "no"):
@@ -1635,10 +1638,13 @@ class Orchestrator:
                 return
             if i == 0 and g["briefing"]:
                 tr = self.lang.stt_language == "tr"
-                self.trigger("wake_guard", "Günaydın! Bana kısa bir sabah özeti ver: bugünün tarihi, hava durumu, "
-                                           "bugünkü hatırlatmalarım ve planlarım; en fazla 3-4 cümle." if tr else
-                             "Good morning! Give me a short morning briefing: today's date, the weather, my "
-                             "reminders and plans for today; 3-4 sentences at most.")
+                if (self.cfg.get("podcast") or {}).get("enabled"):       # the morning podcast, in Kav's voice
+                    self.trigger("wake_guard", "Günaydın! Sabah podcast'imi aç." if tr else "Good morning! Play my morning podcast.")
+                else:
+                    self.trigger("wake_guard", "Günaydın! Bana kısa bir sabah özeti ver: bugünün tarihi, hava durumu, "
+                                               "bugünkü hatırlatmalarım ve planlarım; en fazla 3-4 cümle." if tr else
+                                 "Good morning! Give me a short morning briefing: today's date, the weather, my "
+                                 "reminders and plans for today; 3-4 sentences at most.")
 
     def _threat_alert(self, name: str, text: str):
         """A real threat (Defender detected it): HUD red alert, the phone, and said out loud."""

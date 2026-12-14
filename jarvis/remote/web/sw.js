@@ -1,6 +1,6 @@
 // Keeps the Kav app on the phone, so it still opens when the PC (which serves it) is off.
 // Network first (an update on the PC shows up at once), the saved copy when the PC doesn't answer.
-const CACHE = "kav-v4";
+const CACHE = "kav-v6";
 const SHELL = ["/", "/static/app.js", "/static/offline.js", "/static/screen.js", "/static/vcall.js", "/static/worklet.js", "/static/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {

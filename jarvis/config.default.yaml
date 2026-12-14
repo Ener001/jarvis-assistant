@@ -347,6 +347,21 @@ wake_guard:
     after_min: 20
     agreed: false                 # true only if that person agreed to this
 
+podcast:
+  # the morning podcast ("sabah podcast'imi aç", and after a wake-up alarm when enabled): a few minutes in Kav's own
+  # voice: weather, your day, news on these topics, what the night agent finished
+  enabled: false
+  minutes: 3
+  topics: []                    # e.g. ["technology", "football"]; empty = general news
+
+leave_alert:
+  # "time to leave": for calendar events with a place, Kav works out the travel time and warns you before you have
+  # to go, then rings when it's time (PC and phone). See jarvis/leave_alert.py.
+  enabled: false
+  mode: bike                      # bike | walk | car (public transport isn't covered)
+  buffer_min: 5                   # arrive this many minutes early
+  warn_before_min: 10             # the heads-up comes this long before you have to leave
+
 avatar:
   # PROTOTYPE (groundwork only): a face that talks with Kav's voice in the video conversation. Avatars go in
   # data/avatars/<id>/avatar.json (photo, which voice it belongs to, the mouth region, and "consent": true: the

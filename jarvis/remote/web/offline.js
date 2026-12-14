@@ -167,7 +167,15 @@
     history.push({ role: "user", content: text });
     trimHistory();
     const now = new Date().toLocaleString(tr() ? "tr-TR" : undefined, { dateStyle: "full", timeStyle: "short" });
-    const system = `${cfg.prompt}\n\nNow: ${now}. Timers you set: ${timers.length}.`;
+    // set up on the phone alone (PC off, key pasted): a basic prompt until the PC syncs the full one
+    const base = cfg.prompt || T(
+      `You are ${cfg.name}, the user's personal assistant, talking through their phone while their PC is off: PC ` +
+      "tasks (files, WhatsApp, apps, email) can't be done now; queue them with defer_to_pc and say so. Your replies " +
+      "are spoken: short and natural, no lists or markdown.",
+      `Sen ${cfg.name}'sın, kullanıcının kişisel asistanı. Şu an telefondan konuşuyorsun ve bilgisayar kapalı: ` +
+      "bilgisayardaki işleri (dosyalar, WhatsApp, uygulamalar, e-posta) şimdi yapamazsın; böyle bir isteği defer_to_pc " +
+      "ile sıraya koy ve bunu söyle. Cevapların sesli okunur: kısa ve doğal konuş, Türkçe cevap ver, liste ve markdown kullanma.");
+    const system = `${base}\n\nNow: ${now}. Timers you set: ${timers.length}.`;
     let quick = true, answer = "";
     try {
       for (let step = 0; step < 8; step++) {

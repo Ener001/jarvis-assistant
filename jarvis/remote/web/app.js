@@ -262,7 +262,8 @@ function onEvent(ev) {
     case "video": if (!ev.on && camVideo) setCamera(false, camHands); break;
     case "ring": ringPhone(!!ev.alarm); break;
     case "ring_stop": if (stopRing) stopRing(); break;
-    case "hello": $("name").textContent = ev.name || "Jarvis"; document.title = ev.name || "Jarvis"; setState(ev.state); break;
+    case "hello": $("name").textContent = ev.name || "Jarvis"; document.title = ev.name || "Jarvis";
+      if (ev.name) localStorage.setItem("kav_name", ev.name); setState(ev.state); break;
     case "state": setState(ev.value); break;
     case "transcript": $("you").textContent = ev.text ? `“${ev.text}”` : ""; break;
     case "response": $("answer").innerHTML = markdown(ev.text || ""); $("log").scrollTop = 1e9; break;
@@ -737,17 +738,29 @@ window.addEventListener("resize", () => { if (camStream) sendCamState(); drawRin
 const openSubs = new Set();
 let lastMenu = { status: "", items: [] };
 function phoneItems(box) {                       // offline mode lives on the phone, so it's shown here too
-  const d = document.createElement("div"); d.className = "msec"; d.textContent = "THIS PHONE"; box.appendChild(d);
+  const d = document.createElement("div"); d.className = "msec"; d.textContent = "This phone"; box.appendChild(d);
   const on = OFF.configured(), info = OFF.info();
   const b = document.createElement("button");
   b.className = "mi" + (on ? " on" : "");
   const tip = on ? `When the PC is off, Kav answers here (${esc(info.model)}, synced ${esc(info.synced || "?")}). ` +
                    "Your API key is kept on this phone." :
-                   "Kav answers on the phone when the PC is off. Turning it on copies the API key from the PC to this phone.";
+                   "Kav answers on the phone when the PC is off. With the PC connected, the API key is copied from it; " +
+                   "without it, you paste your own key here (it stays on this phone).";
   b.innerHTML = `<span class="ic">☁</span><span class="tx">Offline mode<span class="tip">${tip}</span></span><span class="sw"></span>`;
   b.onclick = () => {
     if (on) { if (confirm("Turn offline mode off and remove the API key from this phone?")) { OFF.clear(); toast("Offline mode off"); renderMenu(lastMenu); } return; }
-    if (!connected) { toast("Turn it on while the PC is on and connected", 4000); return; }
+    if (!connected) {                              // the PC is off: paste the key yourself, it stays on this phone
+      const tr = (navigator.language || "").startsWith("tr");
+      const key = (prompt(tr ? "Bilgisayar kapalı. Anthropic API anahtarını yapıştır (sk-ant-…). Sadece bu telefonda saklanır."
+                             : "The PC is off. Paste your Anthropic API key (sk-ant-…). It's kept on this phone only.") || "").trim();
+      if (!key) return;
+      if (!/^sk-ant-[A-Za-z0-9_\-]{20,}$/.test(key)) { toast(tr ? "Bu bir Anthropic API anahtarına benzemiyor" : "That doesn't look like an Anthropic API key", 4000); return; }
+      OFF.setConfig({ key, name: localStorage.getItem("kav_name") || "Kav", lang: tr ? "tr" : "en",
+                      synced: tr ? "PC bağlanınca" : "when the PC connects" });
+      toast(tr ? "Offline mod açık: bilgisayar bağlanınca bilgilerin de eşitlenir" : "Offline mode is on; it syncs with the PC when it connects", 5000);
+      renderMenu(lastMenu); updateButtons();
+      return;
+    }
     send({ type: "offline_setup" });
   };
   box.appendChild(b);
