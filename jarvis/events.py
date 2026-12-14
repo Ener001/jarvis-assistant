@@ -23,6 +23,7 @@ class State(str, Enum):
 
 class Bus(QObject):
     state_changed = Signal(str)          # State value
+    kavcam = Signal(bool)                # Kav's picture as a camera (WhatsApp video calls) on / off
     mic_level = Signal(float)            # 0..1
     speak_level = Signal(float)          # 0..1
     transcript = Signal(str)             # what the user said

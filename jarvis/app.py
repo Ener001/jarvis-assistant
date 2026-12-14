@@ -146,7 +146,10 @@ def main():
     # --- HUD panels (right edge of the screen; click-through; hide with the menu, the hotkey or by voice)
     from .ui.hud import Hud
     hud = Hud(cfg, orch)
-    orch.hud = hud                                       # the phone's video call HUD reads weather / GPU from it
+    orch.hud = hud
+    from .ui.kavcam import KavCamera                     # Kav's picture as a camera in WhatsApp video calls
+    kav_camera = KavCamera(bus, cfg.assistant_name, orch.lang.stt_language)
+    bus.kavcam.connect(kav_camera.set_on)               # a bound method: runs on the GUI thread (queued)                                       # the phone's video call HUD reads weather / GPU from it
     hud.on_edit = lambda: typebox.open(window)          # "Edit" on the approval card: type what to do instead
     orch.hud_card = hud.card_requested.emit             # show_card tool (any thread -> Qt thread)
     hud_keys = next((h["keys"] for h in hotkeys if h.get("action") == "hud"), "")

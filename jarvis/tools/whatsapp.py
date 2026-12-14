@@ -370,6 +370,8 @@ def _clear_search():
 _SETTINGS_BTN = {"you", "settings", "ayarlar", "sen"}
 _AV_ITEM = ("video & voice", "video ve ses", "görüntü ve ses", "görüntülü ve sesli")
 _MIC_LABEL = {"microphone", "mikrofon"}
+_CAM_LABEL = {"camera", "kamera"}
+_VIDEO_CALL = {"video call", "görüntülü arama", "videogesprek", "videobellen"}
 _CHATS_BTN = {"chats", "sohbetler"}
 
 
@@ -382,8 +384,8 @@ def _click_named(w, names: set[str], types=("Button",)) -> bool:
     return False
 
 
-def _mic_button(w):
-    label = _find_named(w, "Text", _MIC_LABEL)
+def _mic_button(w, which=None):
+    label = _find_named(w, "Text", which or _MIC_LABEL)
     if label is None:
         return None
     lr = label.rectangle()
@@ -494,6 +496,8 @@ def _mic_matches(label: str, wanted: str, exact: bool) -> bool:
             lc in ("", wc, "default", "standaard", "varsayılan")
         return lc == wc or (bool(_DEFAULT_PREFIX.match(want)) and plain_default) or \
             (len(lc) > 12 and (lc.startswith(wc) or wc.startswith(lc)))
+    if wc == "default":                         # the plain Windows-default item, not "Default communications device"
+        return bool(_DEFAULT_ITEM.match(lab)) and "communication" not in lab.lower()
     return wc in lab.lower()
 
 
@@ -507,10 +511,10 @@ def _comm_default_is(wanted: str) -> bool:
         return False
 
 
-def _settings_names() -> list[str]:
+def _settings_names(which=None) -> list[str]:
     """The names on WhatsApp's Video & voice settings pane only (the whole window has thousands: ~5 s to read)."""
     w = _main_window()
-    label = _find_named(w, "Text", _MIC_LABEL)
+    label = _find_named(w, "Text", which or _MIC_LABEL)
     if label is None:
         return []
     area = label.parent() or w
@@ -519,7 +523,7 @@ def _settings_names() -> list[str]:
     return _names(area)
 
 
-def _current_mic(btn) -> str:
+def _current_mic(btn, which=None) -> str:
     """The microphone WhatsApp has selected. Its button often has no name of its own (the device name is a text
     inside it), so: the button's name, else the first name inside it, else the name that follows the
     "Microphone" label on the settings page."""
@@ -530,30 +534,42 @@ def _current_mic(btn) -> str:
     except Exception:
         pass
     try:
-        inner = [n for n in _names(btn) if n.strip() and n.strip().lower() not in _MIC_LABEL]
+        inner = [n for n in _names(btn) if n.strip() and n.strip().lower() not in (which or _MIC_LABEL)]
         if inner:
             return inner[0].strip()
     except Exception:
         pass
     try:
-        names = _settings_names()
+        names = _settings_names(which)
         for i, n in enumerate(names[:-1]):
-            if n.strip().lower() in _MIC_LABEL:
+            if n.strip().lower() in (which or _MIC_LABEL):
                 return names[i + 1].strip()
     except Exception:
         pass
     return ""
 
 
-def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
+def set_whatsapp_camera(wanted: str, exact: bool = False) -> str:
+    """Select WhatsApp's camera (e.g. "OBS Virtual Camera": Kav's picture in a video call); returns the previous."""
+    with UI_LOCK:
+        return _set_whatsapp_mic(wanted, exact, _CAM_LABEL)
+
+
+def _set_whatsapp_mic(wanted: str, exact: bool, which=None) -> str:
     from pywinauto.keyboard import send_keys
+    which = which or _MIC_LABEL
     btn = _open_av_settings()
+    if which is not _MIC_LABEL:
+        b2 = _mic_button(_main_window(), which)       # the camera's button on the same page
+        if b2 is None:
+            raise ToolError("Couldn't find WhatsApp's camera setting.")
+        btn = b2
     # the microphone button, checked by the page's own order (the name right after "Microphone"): finding it by
     # position alone picked the speaker button when the window was maximized, and then "CABLE Output" wasn't
     # in that (speaker) list although WhatsApp already used it
     try:
-        names = _settings_names()
-        after = next((names[i + 1].strip() for i, n in enumerate(names[:-1]) if n.strip().lower() in _MIC_LABEL), "")
+        names = _settings_names(which)
+        after = next((names[i + 1].strip() for i, n in enumerate(names[:-1]) if n.strip().lower() in which), "")
         if after and after != (btn.window_text() or "").strip():
             real = _find(_main_window(), "Button", lambda n: n.strip() == after)
             if real is not None:
@@ -561,7 +577,7 @@ def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
                 btn = real
     except Exception:
         log.debug("checking the microphone button failed", exc_info=True)
-    previous = _current_mic(btn)
+    previous = _current_mic(btn, which)
     match = lambda t: _mic_matches(t, wanted, exact)                                # noqa: E731
     already = match(previous) or (_DEFAULT_ITEM.match(previous or "") and "communications" in previous.lower()
                                   and not exact and _comm_default_is(wanted))
@@ -594,8 +610,8 @@ def _set_whatsapp_mic(wanted: str, exact: bool) -> str:
         time.sleep(0.8)
         now = ""
         try:                                        # check that it took
-            b2 = _mic_button(_main_window())
-            now = _current_mic(b2) if b2 is not None else ""
+            b2 = _mic_button(_main_window(), which)
+            now = _current_mic(b2, which) if b2 is not None else ""
         except Exception:
             pass
         if now and not match(now):
@@ -1466,11 +1482,14 @@ def _resolve_contact(ctx, contact: str) -> str:
                                                "Friday or Saturday after 14:00 is fine. Confirm day and time.'"},
      "others": {"type": "array", "items": {"type": "string"},
                 "description": "Optional: more people to ring into the same call (group call). Everyone hears "
-                               "the script once the first person answers."}},
+                               "the script once the first person answers."},
+     "video": {"type": "boolean", "description": "A VIDEO call ('görüntülü ara'): the other side sees Kav (its "
+                                                 "orb on a starry night sky, with what it's doing), never the "
+                                                 "user's webcam"}},
     ["contact", "script"],
 )
 async def whatsapp_call(ctx, contact: str, script: str, wait_for_reply: bool = True, song: str = "",
-                        song_seconds: float = 0, others: list | None = None, goal: str = ""):
+                        song_seconds: float = 0, others: list | None = None, goal: str = "", video: bool = False):
     # A scheduled run was approved when it was scheduled. The flag lives in the scheduler's own context,
     # never in the tool's arguments, so the model can't skip the approval.
     approved = bool(ctx.extra.get("scheduled_approved"))
@@ -1502,26 +1521,57 @@ async def whatsapp_call(ctx, contact: str, script: str, wait_for_reply: bool = T
     extra = f"\nthen playing: {song_data[1]} ({len(song_data[0]) / 48000:.0f} s)" if song_data else ""
     who = shown + (" + " + ", ".join(others) if others else "")
     extra += f"\nGoal of the conversation: {goal}" if goal.strip() and wait_for_reply else ""
-    if not approved and not await ctx.confirm(f"WhatsApp voice call to {who}, saying:\n“{script}”{extra}"):
+    kind = "video" if video else "voice"
+    if not approved and not await ctx.confirm(f"WhatsApp {kind} call to {who}, saying:\n“{script}”{extra}"
+                                              + ("\n(they see Kav's picture, not your camera)" if video else "")):
         ctx.audit.write(tool="whatsapp_call", args={"contact": shown, "script": script}, decision="denied")
         return "The user declined the call."
 
     # Route Jarvis's voice into WhatsApp just for this call, then put the user's microphone back
     cable_mic = wcfg.get("whatsapp_microphone", "CABLE Output")
     previous_mic = await asyncio.to_thread(set_whatsapp_mic, cable_mic)
-    if previous_mic and cable_mic.lower() not in previous_mic.lower():
-        _remember_mic(previous_mic)                 # in case Jarvis is closed before it's put back
+    if not previous_mic or cable_mic.lower() in previous_mic.lower():
+        # already on the cable (left there by an earlier call that couldn't put it back): afterwards, the user's
+        # own microphone, not the cable again, or their own WhatsApp calls stay silent
+        previous_mic = str(wcfg.get("user_microphone") or "Default")
+    _remember_mic(previous_mic)                     # in case Jarvis is closed before it's put back
+    previous_cam = ""
+    orch = ctx.extra.get("orch")
+    if video:                                       # Kav's picture as the camera, never the user's webcam
+        try:
+            from ..ui import kavcam
+            why = await asyncio.to_thread(kavcam.available)
+            if why:
+                raise ToolError(f"The virtual camera isn't available ({why}); install OBS Studio.")
+            orch.bus.kavcam.emit(True)
+            await asyncio.sleep(1.0)
+            previous_cam = await asyncio.to_thread(set_whatsapp_camera, "OBS Virtual Camera")
+        except ToolError:
+            raise
+        except Exception as e:
+            orch.bus.kavcam.emit(False)
+            raise ToolError(f"Couldn't set Kav's picture as WhatsApp's camera: {e}")
     try:
         await asyncio.to_thread(_open_chat, target)   # the settings page replaced the chat list
         return await _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song_data, others_resolved,
-                                 goal)
+                                 goal, video)
     finally:
+        if video:
+            orch.bus.kavcam.emit(False)
+            if previous_cam and "obs virtual" not in previous_cam.lower():
+                def restore_cam():
+                    try:
+                        set_whatsapp_camera(previous_cam, True)
+                        log.info("WhatsApp camera restored")
+                    except Exception:
+                        log.warning("restoring WhatsApp's camera failed", exc_info=True)
+                threading.Thread(target=restore_cam, name="wa-cam-restore", daemon=True).start()
         if previous_mic and cable_mic.lower() not in previous_mic.lower():
             # put the user's own microphone back in the background, so the reply isn't held up
             def restore():
                 for attempt in range(3):
                     try:
-                        set_whatsapp_mic(previous_mic, True)
+                        set_whatsapp_mic(previous_mic, previous_mic.lower() != "default")
                         _remember_mic(None)
                         log.info("WhatsApp microphone restored")
                         return
@@ -1532,7 +1582,8 @@ async def whatsapp_call(ctx, contact: str, script: str, wait_for_reply: bool = T
             threading.Thread(target=restore, name="wa-mic-restore", daemon=True).start()
 
 
-async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=None, others=None, goal=""):
+async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=None, others=None, goal="",
+                      video: bool = False):
     status = ctx.bus.status.emit
     # Synthesize before dialing so there's no silence once they pick up
     code = guess_language(script, ["en", "tr"], "tr" if re.search(r"[çğıöşü]", script.lower()) else "en")
@@ -1541,10 +1592,10 @@ async def _place_call(ctx, wcfg, device, shown, script, wait_for_reply, song=Non
 
     main = await asyncio.to_thread(_main_window)
     song_pcm, song_title = song if song else (None, "")
-    call_btn = await asyncio.to_thread(_button, main, _VOICE_CALL)
+    call_btn = await asyncio.to_thread(_button, main, _VIDEO_CALL if video else _VOICE_CALL)
     if call_btn is None:
-        raise ToolError("Couldn't find WhatsApp's voice call button for this chat.")
-    status(f"Calling {shown}…")
+        raise ToolError(f"Couldn't find WhatsApp's {'video' if video else 'voice'} call button for this chat.")
+    status(f"{'Video' if video else ''} calling {shown}…".strip().capitalize())
     user_fg = _user_window()
     await asyncio.to_thread(_press, call_btn)
 

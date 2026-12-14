@@ -77,6 +77,8 @@ class CallAnswerer:
                 except Exception as e:              # WhatsApp not open: phone calls are still answered
                     log.info("busy mode: WhatsApp's microphone not switched (%s)", e)
                     self._prev_mic = ""
+                if self._prev_mic and cable.lower() in self._prev_mic.lower():
+                    self._prev_mic = str(self.wcfg.get("user_microphone") or "Default")   # stuck on the cable
                 if self._prev_mic and cable.lower() not in self._prev_mic.lower():
                     _remember_mic(self._prev_mic)
                 self.busy = True
@@ -88,7 +90,7 @@ class CallAnswerer:
                     self._task.cancel()
                 if self._prev_mic and cable.lower() not in self._prev_mic.lower():
                     try:
-                        await asyncio.to_thread(set_whatsapp_mic, self._prev_mic, True)
+                        await asyncio.to_thread(set_whatsapp_mic, self._prev_mic, self._prev_mic.lower() != "default")
                         _remember_mic(None)
                     except Exception as e:          # noted: put back at the next start (restore_mic_after_crash)
                         log.warning("busy mode off: WhatsApp's microphone not put back yet (%s)", e)

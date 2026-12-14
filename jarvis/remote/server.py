@@ -305,6 +305,9 @@ class RemoteServer:
                 o.remote_end(client)
             client.in_call, client.standby = True, standby
             o.remote_begin(client, standby=standby)
+        elif t == "phone_hidden":                      # the phone's screen went off: stop talking, keep working
+            client.hidden = True
+            o.phone_hidden(client)
         elif t == "call_end" and client.in_call:
             client.in_call = client.standby = False
             o.remote_end(client)
@@ -372,6 +375,8 @@ class RemoteServer:
                 return
             log.info("offline mode set up on the phone")
             client.send_event(**info)
+        elif t == "ring_ack":                          # the phone's ringing was tapped: stop the PC's alarm too
+            o._stop_ringing()
         elif t == "screen_start":                      # the phone opened the PC's screen
             o.start_screenshare(client, m)
         elif t == "screen_stop":

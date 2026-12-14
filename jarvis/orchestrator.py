@@ -1317,6 +1317,8 @@ class Orchestrator:
         await self._start_remote()
         from .scheduler import Scheduler
         self.scheduler = Scheduler(self._run_scheduled, self.bus.notify.emit)
+        from . import wake_guard
+        wake_guard.keep_awake_for_alarms(self)          # an alarm tonight: Windows doesn't sleep before it
         self.ctx.extra["scheduler"] = self.scheduler
         from . import geo
         geo.fire = lambda r: self._call(self._geo_fire, r)
@@ -1421,6 +1423,13 @@ class Orchestrator:
         nothing done on the PC or for the owner (tools: GUEST_TOOLS), and no screen / camera / memory."""
         if self.state != State.IDLE or getattr(self, "silent", False) or self.call is not None:
             return
+        try:                                          # a WhatsApp call: the other side's voice is in the room
+            from .tools import meeting
+            if any("whatsapp" in a.lower() for a in meeting.mic_users()):
+                log.info("other voice ignored: a WhatsApp call is on")
+                return
+        except Exception:
+            pass
         now = time.monotonic()
         if now - getattr(self, "_guest_at", 0) < 3:
             return
@@ -1583,6 +1592,16 @@ class Orchestrator:
         bar = np.concatenate([beep(1046), gap, beep(1318), gap, beep(1046), gap, beep(1568)])
         tone = (bar * 32767).astype(np.int16) if kind != "reminder" else (
             np.concatenate([beep(880), gap, beep(1175)]) * 32767).astype(np.int16)
+        from . import wake_guard
+        if kind == "alarm" and wake_guard.settings(self.cfg)["enabled"]:
+            # a wake-up alarm that's hard to sleep through: louder, the phone too, then "still up?" checks
+            got = await wake_guard.ring(self, job, stop, tone, RATE)
+            stop.set()
+            # "still up?" checks after it's stopped; after a re-ring at most twice, so it can't go round and round
+            # (stopped, no answer, rings again, stopped...) for the rest of the day
+            if got == "stopped" and int(job.get("_rerings", 0)) < 2:
+                asyncio.ensure_future(self._wake_checks(job))
+            return
         rounds = {"timer": 12, "alarm": 60, "reminder": 1}[kind]
         spoke = False
         for i in range(rounds):
@@ -1599,6 +1618,27 @@ class Orchestrator:
                         break
                     await asyncio.sleep(0.1)
         stop.set()
+
+    async def _wake_checks(self, job: dict):
+        """After a wake-up alarm is stopped: "still up?" at each wake_guard.checks minute; no answer = it rings
+        again (with its checks). After the first check: a short morning briefing."""
+        from . import wake_guard
+        g = wake_guard.settings(self.cfg)
+        start = time.monotonic()
+        for i, minute in enumerate(sorted(float(m) for m in g["checks"])):
+            await asyncio.sleep(max(0.0, minute * 60 - (time.monotonic() - start)))
+            if getattr(self, "_ring_stop", None) is not None and not self._ring_stop.is_set():
+                return                                    # another alarm is ringing
+            if not await wake_guard.still_up(self):
+                log.info("wake guard: no answer at the %g-minute check: ringing again", minute)
+                await self._ring(dict(job, label=job.get("label") or "", _rerings=int(job.get("_rerings", 0)) + 1))
+                return
+            if i == 0 and g["briefing"]:
+                tr = self.lang.stt_language == "tr"
+                self.trigger("wake_guard", "Günaydın! Bana kısa bir sabah özeti ver: bugünün tarihi, hava durumu, "
+                                           "bugünkü hatırlatmalarım ve planlarım; en fazla 3-4 cümle." if tr else
+                             "Good morning! Give me a short morning briefing: today's date, the weather, my "
+                             "reminders and plans for today; 3-4 sentences at most.")
 
     def _threat_alert(self, name: str, text: str):
         """A real threat (Defender detected it): HUD red alert, the phone, and said out loud."""
@@ -1727,8 +1767,28 @@ class Orchestrator:
         self.bus.notify.emit("Phone call", "Your phone is connected to Jarvis.")
         self._on_trigger("call", None, False)       # "Online." on the phone, then listen
 
+    def phone_hidden(self, client):
+        """The phone's screen went off (or the app was hidden) while Kav answers: stop talking at once, but let the
+        request finish quietly; its answer reaches the phone as a notification (the background service)."""
+        if self.call is not client:
+            return
+        busy = self.state in (State.THINKING, State.SPEAKING, State.CONFIRM)
+        if busy:
+            self.speaker.quiet = True
+            self.speaker.interrupt()                     # only the voice: the task keeps running
+            log.info("phone hidden: not talking, the request goes on")
+
     def remote_end(self, client):
         if self.call is not client:
+            return
+        if getattr(client, "hidden", False) and self.state in (State.THINKING, State.SPEAKING, State.CONFIRM):
+            # the screen went off mid-answer: the call ends, the request doesn't (and nothing is said on the PC)
+            self.speaker.quiet = True
+            self.speaker.interrupt()
+            self.player.remote = None
+            self.call = None
+            self.router.set_external(False)
+            log.info("phone call ended (screen off); the request goes on quietly")
             return
         if self._task and not self._task.done():
             self._task.cancel()
@@ -1744,6 +1804,8 @@ class Orchestrator:
     def set_state(self, state: State):
         self.state = state
         self.bus.state_changed.emit(state.value)
+        if state == State.IDLE and hasattr(self, "speaker"):
+            self.speaker.quiet = False                   # the quiet (screen-off) request is over
         if state == State.IDLE and getattr(self, "_notes", None) and not getattr(self, "silent", False):
             for n in self._notes:
                 self.speaker.say(n)

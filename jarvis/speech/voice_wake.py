@@ -154,7 +154,10 @@ class VoiceWake:
                     continue
                 text = self.transcribe(audio)
                 found, rest = find_name(text, self.names)
-                log.info("voice burst (speaker %.2f): %r -> wake=%s", score, text, found)
+                if found:                                   # only a wake is logged with its words: what's said
+                    log.info("voice burst (speaker %.2f): %r -> wake", score, text)   # around the PC stays out
+                else:
+                    log.debug("voice burst (speaker %.2f): no name", score)
                 if found:
                     self.on_wake(rest if len(rest.split()) >= 2 else None, audio)
             except Exception:

@@ -97,6 +97,7 @@ class Speaker:
         self._pending = 0
         self._worker: asyncio.Task | None = None
         self._play_end = 0.0                 # when what's queued in the player will have been heard (monotonic)
+        self.quiet = False                   # the phone's screen went off mid-answer: nothing is said
 
     def start(self):
         self._worker = asyncio.create_task(self._run())
@@ -172,7 +173,7 @@ class Speaker:
             try:
                 if gen != self._gen:
                     continue
-                if self.player.muted and self.player.remote is None:
+                if self.quiet or (self.player.muted and self.player.remote is None):
                     continue                 # silent mode: the answer is only shown as text
                 text, n = await self._gather(gen, text)
                 stream = self._streamer()

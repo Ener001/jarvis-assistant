@@ -162,6 +162,7 @@ whatsapp:
   enabled: true
   audio_device: "CABLE Input"     # Jarvis speaks into this device
   whatsapp_microphone: "CABLE Output"  # what Jarvis selects as WhatsApp's microphone during its calls
+  user_microphone: "Default"       # put back after Kav's calls when WhatsApp was already on the cable before
   ring_timeout_s: 45
   listen_on_phone: true           # on a phone call with Jarvis, hear its WhatsApp calls too (phone button "Hear calls")
   song_max_s: 300                 # longest song Jarvis plays into a call (seconds)
@@ -329,6 +330,22 @@ agent:
   max_cost_usd: 3                 # API only: a mission on API tokens stops and reports at this
   night_max_minutes: 180          # night missions ("yatıyorum, gece şunu araştır"): longer, quiet, nobody to ask
   morning_time: "08:00"           # the night's results go to the phone then; Kav says them when you're at the PC
+
+wake_guard:
+  # a wake-up alarm that's hard to sleep through (alarms only): rings on the PC and the phone, gets louder, calls
+  # you by name, then asks "still up?" at the checks; no answer = it rings again. See jarvis/wake_guard.py.
+  enabled: false
+  ring_minutes: 30                # rings until stopped, at most this long (a plain alarm stops after ~2 min)
+  phone: true                     # the phone app beeps and vibrates too; tapping it stops the alarm
+  pc_volume: 70                   # the PC volume is raised to at least this while it rings (put back after)
+  fire_volume: 100                # the same, for the fire-alarm sound
+  default_sound: fire             # fire (a loud siren) | soft; Kav asks when you set an alarm without saying
+  checks: [5, 15]                 # minutes after it's stopped: "still up?"
+  briefing: true                  # a short morning briefing after the first check
+  backup:
+    contact: ""                   # a WhatsApp contact messaged if you sleep through it
+    after_min: 20
+    agreed: false                 # true only if that person agreed to this
 
 avatar:
   # PROTOTYPE (groundwork only): a face that talks with Kav's voice in the video conversation. Avatars go in

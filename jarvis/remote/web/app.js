@@ -175,16 +175,20 @@ function startLocation() {
                                                  { enableHighAccuracy: true, maximumAge: 60000, timeout: 30000 });
 }
 // "find my phone": loud beeps and vibration until the screen is tapped (max 45 s)
-let ringing = null;
-function ringPhone() {
+let ringing = null, stopRing = null;
+function ringPhone(alarm) {
   if (ringing) return;
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume && ctx.resume();
   const end = Date.now() + 45000;
-  const stop = () => { clearInterval(ringing); ringing = null; ctx.close(); document.removeEventListener("pointerdown", stop, true);
-                       if (navigator.vibrate) navigator.vibrate(0); };
+  const stop = (tapped) => { if (!ringing) return; clearInterval(ringing); ringing = null; stopRing = null; ctx.close();
+                       document.removeEventListener("pointerdown", onTap, true);
+                       if (navigator.vibrate) navigator.vibrate(0);
+                       if (alarm && tapped) send({ type: "ring_ack" }); };    // a wake-up alarm: stop it on the PC too
+  const onTap = () => stop(true);
+  stopRing = () => stop(false);
   const beep = () => {
-    if (Date.now() > end) return stop();
+    if (Date.now() > end) return stop(false);
     [0, 0.25, 0.5].forEach((t, i) => {
       const o = ctx.createOscillator(), g = ctx.createGain();
       o.type = "square"; o.frequency.value = i === 1 ? 1568 : 1046;
@@ -194,8 +198,8 @@ function ringPhone() {
     if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
   };
   beep(); ringing = setInterval(beep, 1200);
-  document.addEventListener("pointerdown", stop, true);
-  toast("Kav is ringing your phone — tap to stop", 8000);
+  document.addEventListener("pointerdown", onTap, true);
+  toast(alarm ? "⏰ Alarm — tap to stop" : "Kav is ringing your phone — tap to stop", 8000);
 }
 // a location reminder: two chimes, a buzz, a long toast and a system notification if allowed
 function remindPhone(text) {
@@ -256,7 +260,8 @@ function onEvent(ev) {
       if (ev.picked) toast(`✋ ${ev.picked}`);
       break;
     case "video": if (!ev.on && camVideo) setCamera(false, camHands); break;
-    case "ring": ringPhone(); break;
+    case "ring": ringPhone(!!ev.alarm); break;
+    case "ring_stop": if (stopRing) stopRing(); break;
     case "hello": $("name").textContent = ev.name || "Jarvis"; document.title = ev.name || "Jarvis"; setState(ev.state); break;
     case "state": setState(ev.value); break;
     case "transcript": $("you").textContent = ev.text ? `“${ev.text}”` : ""; break;
@@ -546,12 +551,17 @@ $("ask").onsubmit = (e) => {
   const t = $("text").value.trim();
   if (t) { offline ? OFF.ask(t) : send({ type: "text", text: t }); $("text").value = ""; $("text").blur(); }
 };
+function goneQuiet() {                          // screen off / app hidden: Kav stops talking, the task goes on
+  stopPlayback();
+  if (inCall) send({ type: "phone_hidden" });
+}
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState === "visible" && inCall) {   // the OS drops the lock when hidden
     try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
   }
+  if (document.visibilityState === "hidden") goneQuiet();
 });
-window.addEventListener("pagehide", () => { if (inCall) send({ type: "call_end" }); });
+window.addEventListener("pagehide", goneQuiet);
 
 // ---------------------------------------------------------------- the phone's camera: video call + hand menu
 // Kav sees you through this camera (the PC gets small JPEG frames); the hand menu runs on the PC on the same

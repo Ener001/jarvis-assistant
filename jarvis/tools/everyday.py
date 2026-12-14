@@ -56,13 +56,18 @@ def set_timer(ctx, seconds: int, label: str = "") -> str:
     "alarms); kind 'reminder' chimes once and says the text ('remind me at 6 to call mom'). `when` is local "
     "time on the user's PC, ISO 8601 like 2026-12-11T07:00: work it out from the current date/time (a time "
     "already past today means tomorrow). repeat: none, daily, weekdays, weekends or weekly. Alarms and reminders "
-    "need the PC on (not asleep) at that time; list_scheduled / cancel_scheduled manage them.",
+    "need the PC on (not asleep) at that time; list_scheduled / cancel_scheduled manage them. For an ALARM, "
+    "`sound`: 'fire' = a very loud fire-alarm siren that really wakes you, 'soft' = a gentle alarm. If the user "
+    "didn't say which, ask ONE short question before setting it ('Yangın alarmı gibi sert mi olsun, yoksa normal "
+    "yumuşak mı?'); 'uyandır', 'sert', 'yangın alarmı' or 'beni kesin kaldır' mean fire, 'normal' / 'yumuşak' mean "
+    "soft.",
     {"kind": {"type": "string", "enum": ["alarm", "reminder"]},
+     "sound": {"type": "string", "enum": ["fire", "soft"], "description": "alarms only: fire (very loud) or soft"},
      "when": {"type": "string", "description": "Local date and time, ISO 8601"},
      "label": {"type": "string", "description": "What to say (the reminder text, or the alarm's name)"},
      "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekends", "weekly"]}},
     ["kind", "when"])
-def set_alarm(ctx, kind: str, when: str, label: str = "", repeat: str = "none") -> str:
+def set_alarm(ctx, kind: str, when: str, label: str = "", repeat: str = "none", sound: str = "") -> str:
     try:
         dt = parse_when(when)
     except ValueError as e:
@@ -71,10 +76,16 @@ def set_alarm(ctx, kind: str, when: str, label: str = "", repeat: str = "none") 
         if repeat in ("", "none") and datetime.now() - dt > timedelta(minutes=1):
             raise ToolError(f"{dt:%Y-%m-%d %H:%M} is already past. Use a future time (tomorrow?).")
         dt = max(dt, datetime.now() + timedelta(seconds=5))
+    sound = sound if sound in ("fire", "soft") else ""
     job = _scheduler(ctx).add({"kind": kind, "when": dt.isoformat(timespec="minutes"), "label": label.strip(),
-                               "repeat": repeat or "none", "contacts": []})
+                               "repeat": repeat or "none", "contacts": [], **({"sound": sound} if sound and
+                                                                              kind == "alarm" else {})})
     rep = "" if repeat in ("", "none") else f", repeats {repeat}"
-    return f"{kind.capitalize()} {job['id']} set for {dt:%A %Y-%m-%d %H:%M}{rep}" + (f": {label}" if label else "") + "."
+    snd = {"fire": ", sound: loud fire alarm", "soft": ", sound: soft"}.get(job.get("sound", ""), "")
+    if kind == "alarm":
+        snd += (". Kav keeps the PC from sleeping until then (the screen may turn off); tell the user to keep it "
+                "plugged in and not to close the lid, which still puts it to sleep")
+    return f"{kind.capitalize()} {job['id']} set for {dt:%A %Y-%m-%d %H:%M}{rep}{snd}" + (f": {label}" if label else "") + "."
 
 
 _watch = {"start": None, "laps": [], "stopped_at": None}
