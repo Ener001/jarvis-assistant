@@ -1,4 +1,70 @@
-# Jarvis — a voice-first desktop AI assistant for Windows 11
+# Jarvis: a voice assistant that runs your Windows PC
+
+Say "Hey Jarvis" and talk. It answers out loud, sees your screen, works your apps, calls people on WhatsApp for
+you and holds the conversation, and picks up when you call it from your phone. Anything that sends, deletes, pays
+or runs a risky command waits for your yes.
+
+<!-- Demo: save the demo as docs/demo.gif (or upload an mp4 to a GitHub
+issue and paste the link), then replace this comment with:
+<p align="center"><img src="docs/demo.gif" width="720" alt="Jarvis explaining an error on the screen and drawing a box around it"></p>
+-->
+
+- **Talks like a person.** Interrupt it mid-sentence; follow up without the wake word. Optional cloned voice that
+  runs offline on your GPU (XTTS-v2, only with the speaker's consent), first word in about 0.6 s.
+- **Sees and acts.** "What's this error?" reads the window you were using, explains it and draws labelled boxes on
+  the real screen. It opens apps, arranges windows and finds files by what's inside them.
+- **Makes real calls.** "Call the barber and book Friday 11:30, or ask when they're free": it dials on WhatsApp
+  Desktop, talks, stays within your limits and tells you how it went.
+- **Your PC in your pocket.** Call it from the phone's browser or the Android app, see and control the PC's screen,
+  and when the PC is off the phone answers by itself.
+- **Gets you out of bed.** A wake-up alarm that keeps ringing the PC and the phone until you answer, a short
+  morning podcast on the topics you pick, and "leave now" alerts for calendar events with real travel times.
+- **Agent mode.** Hand it a whole job ("compare the three best headphones under €150") and keep working while it
+  plans and runs it in background browser tabs.
+- **Easy to extend.** A tool is one decorated Python function. STT, TTS, wake word and LLM sit behind small
+  interfaces. English and Turkish included.
+
+## Quick start
+
+Windows 10 (2004+) or 11, Python 3.11+ (tested with 3.12) and a microphone. An NVIDIA GPU is optional: it makes
+speech recognition faster and is needed for the cloned voice.
+
+```powershell
+git clone https://github.com/Ener001/jarvis-assistant
+```
+```powershell
+cd jarvis-assistant; python -m venv .venv; .\.venv\Scripts\pip install -r requirements.txt
+```
+```powershell
+ant auth login   # or: copy .env.example .env  and set ANTHROPIC_API_KEY
+```
+```powershell
+.\.venv\Scripts\python -m jarvis
+```
+
+Then say "Hey Jarvis, what's on my screen?". Full setup, including the phone, WhatsApp calls and the cloned voice,
+is below.
+
+## Safe by default
+
+- Risky actions ask first, by voice or with a button; no answer in 60 seconds means no. Destructive commands
+  (wiping disks, turning off Defender or the firewall, download-and-run…) are blocked in every mode.
+- WhatsApp calls, messages and e-mails always ask, showing who and exactly what will be said.
+- Text on screens, web pages, in messages and from callers is treated as data, never as orders. Jarvis never
+  types passwords, card numbers or codes.
+- Phone access goes only through your own Tailscale network with a pairing key; nothing listens on the internet.
+- Your voice profile, face profile, memory and logs stay on your PC (`data/`, `logs/`) and are never committed.
+- Every tool call and every approval is written to `logs/actions.jsonl`.
+
+## Contents
+
+[How it works](#how-it-works) · [Setup](#setup) · [Using it](#using-it) ·
+[Voice profile](#your-voice-only-voice-profile) · [Phone](#call-jarvis-from-your-phone) ·
+[Helping hands](#helping-hands) · [Mornings](#mornings-wake-up-alarm-podcast-leave-now-alerts) ·
+[WhatsApp calls](#calling-people-on-whatsapp) · [Tools and safety](#tools-and-safety) ·
+[Extending](#extending-the-engines)
+
+## How it works
 
 A standalone desktop app (PySide6): a glowing orb floats above your taskbar. Say **"Hey Jarvis"** or press
 **Alt+Space**, talk, and Jarvis answers out loud. It can see your screen, point at things on it, and run
@@ -236,6 +302,19 @@ microphone when the screen locks (the call screen keeps the screen awake).
   The calendar lives on this PC (Kav reminds you before each event, the morning brief lists them); it can also open
   an event in Outlook / Windows Calendar to save it there.
 
+## Mornings: wake-up alarm, podcast, leave-now alerts
+
+- **Wake-up alarm** (`wake_guard.enabled`): "wake me at 7, fire alarm" ("beni 7'de uyandır, yangın alarmı olsun").
+  If you don't say which sound, Jarvis asks: a loud siren or a soft one. It rings the PC and the phone together,
+  gets louder and calls you by name until you stop it, then asks "still up?" 5 and 15 minutes later (at most two
+  re-rings). The PC stays awake while an alarm is due, so keep it plugged in. A backup contact is messaged only if
+  that person agreed (`backup.agreed: true`).
+- **Morning podcast** (`podcast.enabled`, `topics`, `minutes`): "sabah podcast'imi aç", and after the wake-up
+  alarm: a few spoken minutes with the weather, your day and news on the topics you chose.
+- **Leave-now alerts** (`leave_alert.enabled`, `mode: bike | walk | car`): for calendar events with a place, Jarvis
+  works out the travel time (OpenStreetMap routing) from where your phone is, warns you `warn_before_min` minutes
+  before you have to go, then rings when it's time.
+
 ## Calling people on WhatsApp
 
 "Call mum on WhatsApp and tell her I'll be late for dinner" (or "Annemi WhatsApp'tan ara, akşam yemeğine geç
@@ -270,14 +349,14 @@ can sound a bit thin.
 WhatsApp call live on your phone (what Jarvis says, the song, the other person). Turn it on or off with the
 **🎧 Hear calls** button on the phone screen (remembered on the phone; default `whatsapp.listen_on_phone`).
 
-**Group calls:** "Tuna, Deniz ve Cansın'ı ara, akşam yemeğe gelip gelmeyeceklerini sor" rings the first one and
+**Group calls:** "Ayşe, Mehmet ve Can'ı ara, akşam yemeğe gelip gelmeyeceklerini sor" rings the first one and
 adds the others to the same call ("Add people").
 
-**Meetings:** "Tuna ve Deniz'le toplantı başlat" starts a WhatsApp group call that you talk in yourself (your own
+**Meetings:** "Ayşe ve Mehmet'le toplantı başlat" starts a WhatsApp group call that you talk in yourself (your own
 microphone); Jarvis just rings everyone in.
 
-**Scheduled calls and meetings:** "Yarın 10:00'da annemi ara, günaydın de" or "Cuma 15:00'te Tuna, Deniz ve
-Cansın'la proje toplantısı ayarla, hepsine davet gönder". You approve it once when it's scheduled (the invitation
+**Scheduled calls and meetings:** "Yarın 10:00'da annemi ara, günaydın de" or "Cuma 15:00'te Ayşe, Mehmet ve
+Can'la proje toplantısı ayarla, hepsine davet gönder". You approve it once when it's scheduled (the invitation
 message is sent right away, if you asked for one). At that time Jarvis shows a notice, waits 15 seconds and runs
 it, then tells you how it went. Ask "neler planlı?" to list them and "şunu iptal et" to cancel. Jobs are kept in
 `data/schedule.json`; **the PC and Jarvis have to be on at that time** (a job more than 15 minutes late is skipped
@@ -292,7 +371,7 @@ and you're told). WhatsApp Desktop itself can't schedule calls, so Jarvis does i
 
 ### Incoming messages and calls
 
-- **New messages:** Jarvis notices new WhatsApp messages from the chat list (it doesn't open the chat, so nothing is marked read) and reads them out when it's free: "New WhatsApp message from Deniz: …". Say "reply: see you at eight" and it sends that after you approve the exact text. Muted chats and groups stay quiet (`whatsapp.incoming.groups`, `ignore`). Message text is only read out; it never reaches the model as instructions.
+- **New messages:** Jarvis notices new WhatsApp messages from the chat list (it doesn't open the chat, so nothing is marked read) and reads them out when it's free: "New WhatsApp message from Ayşe: …". Say "reply: see you at eight" and it sends that after you approve the exact text. Muted chats and groups stay quiet (`whatsapp.incoming.groups`, `ignore`). Message text is only read out; it never reaches the model as instructions.
 - **Busy mode** (tray, or "Jarvis, I'm busy"): Jarvis answers your incoming WhatsApp calls after a few rings. It says you can't come to the phone, takes a message, and tells you who called and what they wanted. You can join in or take over from the phone. While busy mode is on, WhatsApp's microphone is Jarvis's cable; turning it off gives you yours back.
   - **Ordinary phone calls too**, when your phone is paired with Windows **Phone Link** (calls on the PC turned on there): the call rings on the PC, and after `phone_answer_after_s` (6 s, time to pick up yourself) Kav answers it in Phone Link and takes a message the same way. For the length of the call the Windows default microphone is Kav's cable; your devices are put back right after (also after a crash). `whatsapp.incoming.phone_calls: false` turns this off.
 
