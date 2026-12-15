@@ -4,10 +4,10 @@ Say "Hey Jarvis" and talk. It answers out loud, sees your screen, works your app
 you and holds the conversation, and picks up when you call it from your phone. Anything that sends, deletes, pays
 or runs a risky command waits for your yes.
 
-<!-- Demo: save the demo as docs/demo.gif (or upload an mp4 to a GitHub
-issue and paste the link), then replace this comment with:
-<p align="center"><img src="docs/demo.gif" width="720" alt="Jarvis explaining an error on the screen and drawing a box around it"></p>
--->
+<p align="center">
+  <img src="docs/demo.gif" width="800" alt="Animated demo: Jarvis explains a Python error, draws boxes around the cause, asks before changing the file and fixes it"><br>
+  <sub>Animated demo, not a screen recording.</sub>
+</p>
 
 - **Talks like a person.** Interrupt it mid-sentence; follow up without the wake word. Optional cloned voice that
   runs offline on your GPU (XTTS-v2, only with the speaker's consent), first word in about 0.6 s.
