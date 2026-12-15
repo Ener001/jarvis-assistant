@@ -302,6 +302,24 @@ microphone when the screen locks (the call screen keeps the screen awake).
   The calendar lives on this PC (Kav reminds you before each event, the morning brief lists them); it can also open
   an event in Outlook / Windows Calendar to save it there.
 
+### Setting up the cloned voice
+
+Needs an NVIDIA GPU and about 10 GB of disk. The voice runs in its own Python environment so Jarvis's stays small:
+
+```powershell
+python -m venv $HOME\venvs\kavtts
+```
+```powershell
+& $HOME\venvs\kavtts\Scripts\pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+```
+```powershell
+& $HOME\venvs\kavtts\Scripts\pip install coqui-tts==0.28.0 transformers==4.57.6 six soundfile
+```
+
+Then put a 20-60 s recording of the voice (with that person's consent) at `data/voice/reference.wav`, set
+`tts.engine: xtts` in `config.yaml` and restart Jarvis. The first start downloads the XTTS-v2 model (about
+1.8 GB) into `data/voice/xtts_v2`; until it's ready Jarvis speaks with the Edge voice.
+
 ## Mornings: wake-up alarm, podcast, leave-now alerts
 
 - **Wake-up alarm** (`wake_guard.enabled`): "wake me at 7, fire alarm" ("beni 7'de uyandır, yangın alarmı olsun").
