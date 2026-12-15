@@ -5,7 +5,7 @@ you and holds the conversation, and picks up when you call it from your phone. A
 or runs a risky command waits for your yes.
 
 <p align="center">
-  <img src="docs/demo.gif" width="800" alt="Animated demo: Jarvis explains a Python error, draws boxes around the cause, asks before changing the file and fixes it"><br>
+  <img src="docs/demo.gif" width="800" alt="Animated demo: Jarvis reads an email on the screen, marks the date and place, asks before replying, sends the reply and adds the dinner to the calendar"><br>
   <sub>Animated demo, not a screen recording.</sub>
 </p>
 
@@ -62,7 +62,7 @@ is below.
 [Voice profile](#your-voice-only-voice-profile) · [Phone](#call-jarvis-from-your-phone) ·
 [Helping hands](#helping-hands) · [Mornings](#mornings-wake-up-alarm-podcast-leave-now-alerts) ·
 [WhatsApp calls](#calling-people-on-whatsapp) · [Tools and safety](#tools-and-safety) ·
-[Extending](#extending-the-engines)
+[Extending](#extending-the-engines) · [License](#license)
 
 ## How it works
 
@@ -581,3 +581,8 @@ Restart) loads the new code. It never edits `.env`, `config.yaml`, your data, or
 
 Jarvis also keeps lessons from past mistakes in `data/lessons.md` (each one asks for your OK) and follows them
 from the next conversation on. At startup it tells you when new errors were logged since last time.
+
+## License
+
+[MIT](LICENSE). The optional cloned voice uses the XTTS-v2 model, which has its own license (Coqui CPML) and is for
+non-commercial use only; the model isn't part of this repository.
