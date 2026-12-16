@@ -32,6 +32,12 @@ QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
 """
 
 
+def short(text: str, n: int = 170) -> str:
+    """What you said, for under the orb: a pasted page is cut to its start and its length."""
+    text = " ".join(text.split())
+    return text if len(text) <= n else f"{text[:n].rstrip()}…  ({len(text):,} characters)"
+
+
 class KavWindow(QWidget):
     def __init__(self, cfg, lang, bus, orchestrator, hotkey_label: str):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
@@ -50,7 +56,8 @@ class KavWindow(QWidget):
         self.orb = Orb(int(cfg.ui.orb_size))
         self.orb.clicked.connect(lambda: orchestrator.trigger("click"))
         self.status = QLabel(lang.t("loading"), objectName="status", alignment=Qt.AlignCenter)
-        self.transcript = QLabel("", objectName="transcript", alignment=Qt.AlignCenter, wordWrap=True)
+        self.transcript = QLabel("", objectName="transcript", alignment=Qt.AlignCenter, wordWrap=True,
+                                 textFormat=Qt.PlainText)
         self.transcript.hide()
         self.answer = QTextBrowser(openExternalLinks=True)
         self.answer.setMaximumHeight(300)
@@ -125,7 +132,7 @@ class KavWindow(QWidget):
         self.answer.setVisible(self.show_text and bool(self._answer_md.strip()))
 
     def on_transcript(self, text: str):
-        self.transcript.setText(f"“{text}”" if text else "")
+        self.transcript.setText(f"“{short(text)}”" if text.strip() else "")
         self._apply_text_visibility()
         self._reposition()
 
@@ -147,7 +154,9 @@ class KavWindow(QWidget):
             self.on_state(self._state)
 
     def on_confirm(self, description: str):
-        self.confirm_text.setText(description)
+        lines = description.strip().splitlines()
+        text = "\n".join(ln[:300] for ln in lines[:16])
+        self.confirm_text.setText(text + ("\n…" if len(lines) > 16 or any(len(ln) > 300 for ln in lines[:16]) else ""))
         self.confirm.show()
         self._reposition()
 

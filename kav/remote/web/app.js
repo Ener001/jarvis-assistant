@@ -269,7 +269,7 @@ function onEvent(ev) {
     case "hello": $("name").textContent = ev.name || "Kav"; document.title = ev.name || "Kav";
       if (ev.name) localStorage.setItem("kav_name", ev.name); setState(ev.state); break;
     case "state": setState(ev.value); break;
-    case "transcript": $("you").textContent = ev.text ? `“${ev.text}”` : ""; break;
+    case "transcript": $("you").textContent = !ev.text ? "" : ev.text.length > 170 ? `“${ev.text.slice(0, 170)}…”` : `“${ev.text}”`; break;
     case "response": $("answer").innerHTML = markdown(ev.text || ""); $("log").scrollTop = 1e9; break;
     case "status": $("status").textContent = ev.text || ""; break;
     case "confirm_request": $("confirmText").textContent = ev.text; $("confirm").style.display = "block"; break;
