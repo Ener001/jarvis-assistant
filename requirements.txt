@@ -6,10 +6,11 @@ sounddevice>=0.4.6
 numpy>=1.26
 miniaudio>=1.59
 
-# Wake word (ships a pre-trained "hey_jarvis" model) + STT
+# Speech recognition ("Hey Kav" and what you say); openwakeword only for a wake-word model of your own
 openwakeword>=0.6.0
 onnxruntime>=1.17
 faster-whisper>=1.0.3
+av<19.1             # audio library of faster-whisper; Windows' Smart App Control blocks the brand-new 19.1 files
 
 # TTS
 edge-tts>=6.1.12

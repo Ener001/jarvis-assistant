@@ -1,0 +1,415 @@
+# Kav configuration.
+# On first run this file is copied to ./config.yaml — edit that copy, not this one.
+# Values in config.yaml are deep-merged over these defaults (lists are replaced whole).
+
+assistant_name: Kav
+language: en            # language pack in kav/i18n/<code>.yaml (en, tr, ...)
+extra_languages: []     # also understand these, e.g. [tr]: Kav hears which one you spoke and answers in it
+language_mode: auto     # auto = detect, sticking to the conversation's language | ask = "Turkish or English?" at the
+                        # start of each conversation | en / tr = always that language. Say "speak Turkish" to switch.
+
+persona:
+  # How Kav behaves and talks:
+  #   butler       - classic film-butler style: polite, unflappable, dry wit ("sir" / "efendim")
+  #   friend       - your clever best friend: relaxed, funny, honest ("sen")
+  #   professional - calm executive assistant: efficient and courteous
+  #   classic      - the original Kav: warm, witty, no "sir"
+  #   custom       - only your own text below
+  style: classic
+  owner_name: ""                  # your name, e.g. Alex (also used when Kav calls someone for you)
+  address_en: ""                  # butler: how to address you in English (default "sir")
+  address_tr: ""                  # butler: in Turkish (default "efendim", or "<name> Bey")
+  prompt: ""                      # extra instructions, e.g. "Be a bit sarcastic. Call me boss."
+
+llm:
+  provider: anthropic
+  model: claude-haiku-5-5         # brain (also in the menu): claude-haiku-5-5 fast, ~40x cheaper | claude-sonnet-5-5 | claude-opus-5-5 smartest
+  effort: low                     # low | medium | high | xhigh | max  (low = snappy voice replies)
+  max_tokens: 16000
+  server_fallbacks: true          # retry on a fallback model if the request is declined by a safety classifier
+  conversation_reset_after_s: 300 # start a fresh conversation after this much idle time
+
+hud:                              # info panels on the screen edge (tray -> HUD panels, Ctrl+Alt+U)
+  show: false                     # shown at startup the first time (after that it remembers)
+  side: right                     # right | left
+  city: ""                        # for the weather, e.g. "Amsterdam" (only the city name is sent, to open-meteo.com)
+  opacity: 0.92
+
+security:                         # tray -> Security mode (needs your face profile: tray -> Train my face)
+  lock_when_away: true
+  lock_after_s: 20                # you're out of view this long -> lock the PC
+  stranger_grace_s: 4             # someone else in view this long while you're away -> photo alert
+  alert_every_s: 60
+  welcome_back: true              # when you come back: messages, calls Kav took, anyone at your PC
+
+background:                       # long research tasks that run while you keep talking
+  model: claude-sonnet-5-5        # half of Opus; web pages are most of the cost
+  effort: medium
+  max_running: 3
+  max_searches: 5
+  max_fetches: 4
+  max_page_tokens: 6000           # text kept from each fetched page (a whole page can be 50k+ tokens)
+
+location:
+  # get_location: the phone's GPS while the phone app is connected (the browser asks once), else this PC's
+  # Windows location. place_names looks the coordinates up on OpenStreetMap to get the street / city name;
+  # false keeps them on this PC (the assistant then only gets coordinates).
+  place_names: true
+
+pro:
+  # Menu -> Personality -> Account -> "Claude Pro": answer with your Claude subscription (Pro / Max) instead of
+  # API tokens, through your own Claude Code CLI. Sign it in once:  claude setup-token  and put the token it
+  # prints into .env as CLAUDE_CODE_OAUTH_TOKEN=...  (or: claude auth login). When the usage runs out, Kav asks
+  # before switching to API tokens.
+  default: pro                    # pro | api (what the menu starts with)
+  claude_path: ""                 # empty = find it (PATH, or the copy inside the Claude desktop app)
+  effort: low
+
+stt:
+  engine: faster_whisper
+  model: auto                     # auto = language pack default (small / small.en). With an NVIDIA GPU, large-v3-turbo
+                                  # is far more exact (Turkish word errors 27.8% -> 14.1% in our test; ~1.6 GB download)
+  device: auto                    # auto | cpu | cuda
+  compute_type: auto              # auto | int8 | float16 | int8_float16
+
+tts:
+  # female voice (tray "Female voice", and always in girlfriend mode); per language, Edge voice names
+  female_voices: {en: en-US-AvaMultilingualNeural, tr: tr-TR-EmelNeural}
+  engine: edge                    # edge (free, online) | elevenlabs (API key in .env) | xtts (Kav's own voice,
+                                  # cloned from a sample, on this PC's GPU: see xtts below)
+  voice: auto                     # auto = language pack default (en-GB-RyanNeural)
+  voices: {}                      # per language, e.g. {en: en-US-AndrewMultilingualNeural, tr: tr-TR-EmelNeural}
+  rate: "+6%"
+  elevenlabs:
+    voice_id: JBFqnCBsd6RMkjVDRZzb
+    model_id: eleven_flash_v2_5
+  xtts:
+    # engine: xtts = a voice cloned from ~20 s of someone's speech (with their consent), XTTS-v2 on this PC.
+    # Setup: a separate Python env with PyTorch + coqui-tts (python below), the sample in reference. The model
+    # (Coqui Public Model License: non-commercial use only) downloads once into data/voice/xtts_v2.
+    python: auto                  # auto = ~/venvs/kavtts/Scripts/python.exe
+    reference: data/voice/reference.wav
+    port: 18767
+    speed: 1.05
+    fallback_voices: {}           # spoken with Edge while the voice loads / if it fails; default: female_voices
+
+wake_word:
+  enabled: true
+  engine: whisper                 # whisper = a small local Whisper model listens for "Hey <assistant_name>"
+                                  # openwakeword = also use the trained models below
+  models: []                      # openwakeword: path(s) to your own .onnx wake-word model
+  threshold: 0.5
+  names: [kaf, cav, kaw, kev]     # extra spellings of the name that wake it (short names are easy to mishear)
+  interrupt_while_speaking: auto  # "Hey Kav" while it talks: it stops and says "Efendim?" (auto = with a voice
+                                  # profile, which keeps its own voice from waking it; true / false to force)
+  interrupt_reply: ""             # what it says then ("" = "Efendim?" / "Yes?")
+
+voice_profile:
+  # Teach Kav your voice:  python -m kav.enroll   (or tray menu -> "Train my voice")
+  # With a profile, other people's speech neither wakes Kav nor ends up in your request.
+  enabled: true
+  threshold: auto                 # speaker similarity needed (0-1); lower = more lenient
+  voice_wake: true                # listen for the name with Whisper (with a profile: only in your voice)
+  wake_model: auto                # Whisper model for that check (auto = base.en / base)
+  guests: true                    # someone else says "Hey Kav": Kav answers general questions (weather, facts, a
+                                  # timer, music) but nothing personal and nothing done on the PC or for you
+
+audio:
+  input_device: null              # null = system default; or device name/index (see: python -m sounddevice)
+  output_device: null
+  silence_ms: 850                 # end of utterance after this much silence
+  max_utterance_s: 25
+  no_speech_timeout_s: 6
+  follow_up_s: 4                  # listen this long for a follow-up after Kav answers (0 = off)
+  earcons: true                   # chime when listening starts (used if wake_ack is empty)
+  wake_ack: "Online."             # said every time you wake Kav (wake word or hotkey); "" = chime instead
+
+hotkeys:
+  - keys: alt+space               # wake / stop / finish speaking early
+    action: toggle
+  - keys: ctrl+alt+s
+    action: prompt
+    with_screen: true
+    prompt: "What's on my screen? Explain it and solve it step by step."
+  - keys: ctrl+alt+h
+    action: show_window             # show / hide toggle
+  - keys: ctrl+alt+j
+    action: hide                    # hide the orb (Kav keeps listening for "Hey Kav")
+  - keys: ctrl+alt+t
+    action: type                    # show / hide the box for typing commands instead of speaking
+  - keys: ctrl+alt+y
+    action: approve                 # allow the action Kav is asking about (no mouse needed)
+  - keys: ctrl+alt+n
+    action: deny                    # decline it
+  - keys: ctrl+alt+u
+    action: hud                     # show / hide the HUD panels
+
+screen:
+  max_long_edge: 1568             # screenshot is downscaled to this before upload
+  jpeg_quality: 88
+  annotation_seconds: 45
+
+ui:
+  position: bottom-right          # bottom-right | bottom-center | bottom-left | center | top-right | top-left (also in the menu)
+  hide_when_idle_s: 10            # 0 = never auto-hide
+  orb_size: 200
+  show_text: true                 # text under the orb (status, what you said, answers); also in the right-click menu
+
+whatsapp:
+  background: true                # work behind your windows: no mouse, WhatsApp never comes to the front
+  # "Call mum on WhatsApp and tell her ..." — Kav calls from WhatsApp Desktop on this PC.
+  # One-time setup: install VB-CABLE (free, vb-audio.com/Cable) and keep Windows' sound output on your
+  # speakers. Kav switches WhatsApp's microphone to the cable for its calls and back. Every call needs approval.
+  enabled: true
+  audio_device: "CABLE Input"     # Kav speaks into this device
+  whatsapp_microphone: "CABLE Output"  # what Kav selects as WhatsApp's microphone during its calls
+  user_microphone: "Default"       # put back after Kav's calls when WhatsApp was already on the cable before
+  ring_timeout_s: 45
+  listen_on_phone: true           # on a phone call with Kav, hear its WhatsApp calls too (phone button "Hear calls")
+  song_max_s: 300                 # longest song Kav plays into a call (seconds)
+  conversation:                   # Kav talks back and forth on calls and hangs up when it's done
+    model: claude-sonnet-5-5      # per-turn replies: fast matters on a call (~1.5 s); claude-opus-5-5 is slower
+    max_turns: 14
+    max_minutes: 8                # then it wraps up politely
+    pause_s: 1.2                  # how long they must pause before Kav answers
+    interrupt_on_wake: true       # they say "Hey Kav" while Kav talks: it stops and listens
+    interrupt_after_s: 1.6        # they talk over Kav this long: it stops and listens (0 = never)
+  reply_max_s: 25                 # listen this long at most for their answer
+  incoming:
+    messages: true                # notice new WhatsApp messages (from the chat list; chats aren't marked read)
+    announce: true                # read them out when Kav is free (otherwise only a notification)
+    groups: false                 # also announce group messages
+    ignore: []                    # chat names never to announce
+    poll_s: 4
+    answer_after_s: 3             # busy mode: let a call ring this long before Kav answers it
+    phone_calls: true             # busy mode also answers ordinary phone calls shown by Phone Link (paired phone)
+    phone_answer_after_s: 6       # ... after they rang this long (time to pick up yourself)
+    call_poll_s: 1.5
+  contacts: {}                    # optional nicknames -> WhatsApp chat name or phone, e.g. {annem: "Anne", babam: "+905551112233"}
+
+email:
+  # "Send an e-mail to ..." — sent from the assistant's OWN Gmail account (not yours), over SMTP with STARTTLS.
+  # app_password: a Gmail app password of that account (needs 2-step verification). Every e-mail needs approval.
+  address: ""
+  from_name: Kav                  # the From header: "Kav <address>"
+  smtp_host: smtp.gmail.com
+  smtp_port: 587
+  app_password: ""
+
+remote:
+  # Call Kav from your phone's browser (tray menu -> "Connect phone…").
+  # The server only listens on this PC; Tailscale ("tailscale serve") makes it reachable,
+  # with HTTPS, from your own devices only. Pairing uses a secret token in the link/QR code.
+  enabled: true
+  port: 18765
+  follow_up_s: 8                  # during a call, keep listening this long after each answer
+  # Offline mode: when the PC is off, the phone app answers by itself (Claude API straight from the phone, web
+  # search, weather, location, timers; PC tasks are queued for later). Turned on with a button on the phone, which
+  # then gets the API key from .env and keeps it on the phone. false = the button is refused.
+  offline_brain: true
+  offline_model: claude-haiku-5-5
+
+safety:
+  shell_mode: confirm_writes      # confirm_all | confirm_writes | auto  (blocked commands never run)
+  confirm_input_automation: true  # ask before typing/clicking/pressing keys on your behalf
+  never_ask: false                # true = never ask for approval, just do it (blocked commands still never run)
+  shell_timeout_s: 60
+  extra_blocked_patterns: []      # regexes, matched case-insensitively against PowerShell commands
+  audit_log: true
+
+# Video conversation on the PC: say "görüntülü konuşalım" / "turn on the camera" (or tray menu). Kav then
+# sees you through the webcam and recognizes you. Teach it your face: tray -> "Train my face…"
+# (python -m kav.face_enroll). The face profile stays on this PC.
+camera:
+  index: 0                        # which webcam (0 = the first one)
+  mirror: true                    # preview shown like a mirror (what Kav itself sees is not flipped, so text stays readable)
+  attach_frames: true             # send a webcam frame with each question while the camera is on
+  max_long_edge: 768
+  owner_threshold: null           # face match threshold (0..1); null = the value saved at enrollment (0.40)
+
+# Hand menu: open your palm to the webcam (or the phone app's camera, ✋) -> a ring of options on the screen.
+#   one hand:  point with the index finger; pinch (thumb + index) or keep pointing to pick; fist = back
+#   two hands: one points (pointer_hand), the other picks with a pinch and goes back with a fist;
+#              two fists close the menu. The centre of the ring is "back" too.
+# Tray -> "Hand menu (camera)". Changes here apply the next time the menu opens (no restart).
+gestures:
+  enabled: false                  # start it with Kav
+  # Each hand has its own menu: hold an open palm (that hand) and its ring opens. Move the hand a little toward
+  # an item to point at it, pinch (either hand) or rest on it to pick. Fist = one level up (at the top: close),
+  # two fists = close. Right hand: Kav and the PC; left hand: media, volume, scrolling (stays open).
+  hold_to_open: 0.5               # seconds of open palm to open a menu
+  dwell: 1.0                      # seconds of resting on an item to pick it (0 = only a pinch picks)
+  move: 0.09                      # how far you move your hand to reach an item (share of the camera picture;
+                                  #   smaller = less movement, larger = steadier)
+  only_me: true                   # only your hands, not the people next to you: a hand counts when its arm points
+                                  # at your body and it's within your reach (works when the other person's face
+                                  # isn't in the picture); hands that were yours are followed frame to frame
+  swap_hands: false               # true if right and left come out the wrong way round
+  close_after_pick: true          # both menus: close after an action (false: stay open, pinch again to repeat)
+  right:                          # the right hand's menu
+    close_after_pick: true
+    items: []                     # [] = the built-in one
+  left:                           # the left hand's menu
+    close_after_pick: false
+    items: []
+  # items: [...] here (not under right/left) = the same menu for both hands.
+  # An item is one of
+  #   {icon, label, action}            -> does something
+  #   {icon, label, items: [...]}      -> opens a sub-ring (as deep as you like; "Back" is added to it)
+  #   {icon, label, slider: {up: action, down: action, step: 0.3}}
+  #                                    -> move your hand up / down: one action per step (step = share of `move`)
+  # action: {type: listen | stop | new_conversation
+  #          | prompt (prompt: "...", with_screen: true/false)   -> asks Kav
+  #          | keys (keys: [ctrl, c])                            -> presses keys (volumeup, nexttrack, ...)
+  #          | scroll (amount: 3 | -3)                           -> scrolls the window under the mouse
+  #          | tool (name: set_timer, args: {seconds: 300})      -> runs a tool
+  #          | open_url (url: ...) | open_app (target: spotify)}
+  # example:
+  # left:
+  #   close_after_pick: false
+  #   items:
+  #     - {icon: "⏯", label: Oynat, action: {type: keys, keys: [playpause]}}
+  #     - {icon: "🔊", label: Ses, slider: {up: {type: keys, keys: [volumeup]}, down: {type: keys, keys: [volumedown]}}}
+  #     - icon: "📻"
+  #       label: Listeler
+  #       items:
+  #         - {icon: "🎧", label: Lo-fi, action: {type: prompt, prompt: "Lo-fi müzik çal"}}
+  #     - {icon: "🌐", label: YouTube, action: {type: open_url, url: "https://youtube.com"}}
+
+# Voice commands handled locally (no LLM round-trip). Matched fuzzily against what you say.
+# action.type: open_app | open_url | powershell | keys | prompt   (open_app target: one app, a list, or a full .exe path)
+commands:
+  - phrases: ["lock my computer", "lock the screen", "lock the computer"]
+    say: "Locking up."
+    action: {type: powershell, command: "rundll32.exe user32.dll,LockWorkStation"}
+  - phrases: ["open notepad"]
+    say: "Notepad, coming up."
+    action: {type: open_app, target: notepad}
+  - phrases: ["pause the music", "play the music", "pause music", "resume music"]
+    action: {type: keys, keys: [playpause]}
+  - phrases: ["what's on my screen", "explain my screen", "solve this"]
+    action: {type: prompt, with_screen: true, prompt: "Look at my screen. Explain what's there and solve it step by step."}
+  # A code word: digits in a phrase must be heard exactly ("protocol 2608" won't fire on "2609").
+  # - phrases: ["protocol 2608", "protokol 2608"]
+  #   say: "Shutting down in ten seconds."
+  #   action: {type: powershell, command: "shutdown.exe /s /t 10"}
+
+self_improve:
+  # "fix yourself": Claude studies the logs + code and proposes a fix; you always approve it first
+  log_hours: 72                   # how far back to read the logs
+  effort: high
+  max_rounds: 25
+  skill_attempts: 4               # "kendine X özelliği ekle": tries to get a new skill through its test
+
+brain:
+  # Second brain: your documents (Documents, Desktop, Downloads + folders you add by voice), Kav's meeting and
+  # research notes and the WhatsApp messages it saw, in a local index (data/brain.db). Nothing is uploaded while
+  # indexing; a search hands only the best passages to the model. Cloud-only OneDrive files are never downloaded.
+  enabled: true
+  every_min: 30                   # look for new / changed files this often
+  whatsapp: true                  # keep incoming WhatsApp messages searchable
+
+interpreter:
+  # "Hollandaca çevirmen ol" (face to face) / "bu aramada çevirmenlik yap" (a call on the PC)
+  model: claude-haiku-5-5         # fast; one sentence takes ~1-1.5 s end to end
+  idle_min: 3                     # face to face: stops after this long without speech
+
+routines:
+  # "izle, sana göstereyim": Kav records what you do once and turns it into a routine it can run / schedule
+  max_min: 10                     # recording stops by itself after this long
+  model: claude-sonnet-5-5        # turns the recording into the routine
+
+agent:
+  # agent mode: a whole mission done on its own (websites, files, apps); asks before anything that sends / pays /
+  # books / submits, and leaves passwords, codes and card details to you
+  backend: auto                   # auto = like Kav (Claude Pro subscription usage when Kav runs on it, no API cost)
+                                  # | pro | api. When the subscription is used up, it asks before using API tokens.
+  model: claude-opus-5-5
+  effort: high
+  max_steps: 60                   # tool steps per mission
+  max_minutes: 30
+  max_cost_usd: 3                 # API only: a mission on API tokens stops and reports at this
+  night_max_minutes: 180          # night missions ("yatıyorum, gece şunu araştır"): longer, quiet, nobody to ask
+  morning_time: "08:00"           # the night's results go to the phone then; Kav says them when you're at the PC
+
+wake_guard:
+  # a wake-up alarm that's hard to sleep through (alarms only): rings on the PC and the phone, gets louder, calls
+  # you by name, then asks "still up?" at the checks; no answer = it rings again. See kav/wake_guard.py.
+  enabled: false
+  ring_minutes: 30                # rings until stopped, at most this long (a plain alarm stops after ~2 min)
+  phone: true                     # the phone app beeps and vibrates too; tapping it stops the alarm
+  pc_volume: 70                   # the PC volume is raised to at least this while it rings (put back after)
+  fire_volume: 100                # the same, for the fire-alarm sound
+  default_sound: fire             # fire (a loud siren) | soft; Kav asks when you set an alarm without saying
+  checks: [5, 15]                 # minutes after it's stopped: "still up?"
+  briefing: true                  # a short morning briefing after the first check
+  backup:
+    contact: ""                   # a WhatsApp contact messaged if you sleep through it
+    after_min: 20
+    agreed: false                 # true only if that person agreed to this
+
+podcast:
+  # the morning podcast ("sabah podcast'imi aç", and after a wake-up alarm when enabled): a few minutes in Kav's own
+  # voice: weather, your day, news on these topics, what the night agent finished
+  enabled: false
+  minutes: 3
+  topics: []                    # e.g. ["technology", "football"]; empty = general news
+
+leave_alert:
+  # "time to leave": for calendar events with a place, Kav works out the travel time and warns you before you have
+  # to go, then rings when it's time (PC and phone). See kav/leave_alert.py.
+  enabled: false
+  mode: bike                      # bike | walk | car (public transport isn't covered)
+  buffer_min: 5                   # arrive this many minutes early
+  warn_before_min: 10             # the heads-up comes this long before you have to leave
+
+avatar:
+  # PROTOTYPE (groundwork only): a face that talks with Kav's voice in the video conversation. Avatars go in
+  # data/avatars/<id>/avatar.json (photo, which voice it belongs to, the mouth region, and "consent": true: the
+  # person agreed). Each voice can have its own avatar. See kav/avatar.py.
+  enabled: false
+
+watch:
+  # price / stock watches ("150 euronun altına düşünce haber ver"); never buys anything
+  enabled: true
+  every_min: 60                   # how often each product page is read
+
+meeting:
+  # meeting twin: notices a meeting app using the microphone
+  auto: offer                     # offer = a quiet "take notes?" on the HUD / phone | always = start notes by itself
+                                  # (and stop + summarize when the meeting ends) | off
+  apps: [teams, zoom, webex, slack, skype, browser]   # browser = Meet / Teams / Zoom in a browser tab; add discord
+                                  # if you meet there (left out so game voice chat doesn't count)
+
+health:
+  # Kav watches the PC in the background and says so once (not during games, full-screen video or focus mode):
+  # a disk running out of space, a program hogging the CPU or the memory for minutes, a drive reporting trouble,
+  # a restart Windows waits for. "Bilgisayarım nasıl?" gives the full check; "yer aç" cleans up (asks first).
+  enabled: true
+  cpu_hog_percent: 50             # a program using this much of the whole CPU ...
+  cpu_hog_minutes: 5              # ... for this many minutes in a row
+  memory_percent: 92              # memory this full for 3 minutes
+  disk_free_gb: 10                # a drive with less free than this (or under disk_free_percent)
+  disk_free_percent: 8
+  uptime_days: 14                 # suggest a restart after this long
+
+screen_help:
+  # Kav glances at the screen now and then (only when it changed, you're at the PC and Kav is idle) and offers help
+  # when you seem stuck: an error, a crash, a form you've been on for minutes. It only offers. Each glance sends a
+  # downscaled screenshot to the Claude API (a small model); password / banking / login screens, games, meetings,
+  # focus and silent mode are skipped. Also by voice: "ekranımı izle" / "screen helper off".
+  enabled: false
+  every_s: 30
+  model: claude-haiku-5-5
+  min_confidence: 0.75
+  cooldown_min: 5                 # at least this long between two offers
+
+focus:
+  distractions: []                # extra apps / sites that count as distractions (YouTube, Instagram, games... are built in)
+
+antivirus:
+  # Kav warns you only about REAL threats: what Microsoft Defender detects (also scanning new downloads as they
+  # arrive) and programs with a tampered signature, and explains what that threat does. Ask "is this program safe?",
+  # "scan my downloads", "is my PC infected?". Your own antivirus (if any) keeps doing its job.
+  enabled: true
+  watch_downloads: true             # scan new programs / archives / scripts in Downloads as they arrive

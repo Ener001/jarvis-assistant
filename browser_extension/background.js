@@ -1,4 +1,4 @@
-// Jarvis Browser Bridge: a WebSocket to the Jarvis app on this PC (127.0.0.1 only). Jarvis asks for tabs,
+// Kav Browser Bridge: a WebSocket to the Kav app on this PC (127.0.0.1 only). Kav asks for tabs,
 // page contents and actions; everything runs through the DOM, so the user's mouse and keyboard stay free.
 const URL_BASE = "ws://127.0.0.1:18766/ext?token=";
 let ws = null, connected = false;
@@ -23,9 +23,9 @@ async function connect() {
   };
 }
 
-// keep the service worker (and the socket) alive; reconnect when Jarvis restarts
+// keep the service worker (and the socket) alive; reconnect when Kav restarts
 setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"ping"}'); else connect(); }, 20000);
-chrome.alarms.create("jarvis", {periodInMinutes: 0.5});
+chrome.alarms.create("kav", {periodInMinutes: 0.5});
 chrome.alarms.onAlarm.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
@@ -109,7 +109,7 @@ function pageRead(maxChars) {
   const els = [...document.querySelectorAll(sel)].filter(vis).slice(0, 250);
   const items = els.map((el, i) => {
     const ref = String(i + 1);
-    el.setAttribute("data-jarvis-ref", ref);
+    el.setAttribute("data-kav-ref", ref);
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute("type") || "").toLowerCase();
     const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
@@ -124,21 +124,21 @@ function pageRead(maxChars) {
     if (tag === "a") it.href = el.href.slice(0, 120);
     return it;
   });
-  document.querySelectorAll("[data-jarvis-ref]").forEach((el) => { if (!els.includes(el)) el.removeAttribute("data-jarvis-ref"); });
+  document.querySelectorAll("[data-kav-ref]").forEach((el) => { if (!els.includes(el)) el.removeAttribute("data-kav-ref"); });
   const text = (document.body ? document.body.innerText : "").replace(/\n{3,}/g, "\n\n").slice(0, maxChars);
   return {title: document.title, url: location.href, text, elements: items};
 }
 
 function pageAct(action, ref, value, submit) {
   if (action === "scroll") { window.scrollBy(0, value === "up" ? -window.innerHeight * 0.8 : window.innerHeight * 0.8); return {done: "scrolled"}; }
-  const el = document.querySelector(`[data-jarvis-ref="${ref}"]`);
+  const el = document.querySelector(`[data-kav-ref="${ref}"]`);
   if (!el) return {error: "element " + ref + " is gone; read the page again"};
   const type = (el.getAttribute("type") || "").toLowerCase();
   const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
   const nm = ((el.getAttribute("name") || "") + " " + (el.id || "")).toLowerCase();
   if ((action === "type" || action === "select") &&
       (type === "password" || /cc-|current-password|new-password|one-time-code/.test(ac) || /card.?num|cvv|cvc|iban|password|passwd/.test(nm)))
-    return {error: "Jarvis never fills passwords, card numbers or codes; the user types those themselves"};
+    return {error: "Kav never fills passwords, card numbers or codes; the user types those themselves"};
   el.scrollIntoView({block: "center"});
   if (action === "click") {
     el.click();

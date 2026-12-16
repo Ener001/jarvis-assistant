@@ -2,7 +2,7 @@ const st = document.getElementById("st");
 function show() {
   chrome.runtime.sendMessage({type: "status"}, (r) => {
     const on = r && r.connected;
-    st.textContent = on ? "● Connected to Jarvis" : (r && r.hasToken ? "Not connected (is Jarvis running?)" : "Not paired yet");
+    st.textContent = on ? "● Connected to Kav" : (r && r.hasToken ? "Not connected (is Kav running?)" : "Not paired yet");
     st.className = on ? "on" : "";
   });
 }

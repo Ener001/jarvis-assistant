@@ -1,11 +1,11 @@
-# Jarvis: a voice assistant that runs your Windows PC
+# Kav: a voice assistant that runs your Windows PC
 
-Say "Hey Jarvis" and talk. It answers out loud, sees your screen, works your apps, calls people on WhatsApp for
+Say "Hey Kav" and talk. It answers out loud, sees your screen, works your apps, calls people on WhatsApp for
 you and holds the conversation, and picks up when you call it from your phone. Anything that sends, deletes, pays
 or runs a risky command waits for your yes.
 
 <p align="center">
-  <img src="docs/demo.gif" width="800" alt="Animated demo: Jarvis reads an email on the screen, marks the date and place, asks before replying, sends the reply and adds the dinner to the calendar"><br>
+  <img src="docs/demo.gif" width="800" alt="Animated demo: Kav reads an email on the screen, marks the date and place, asks before replying, sends the reply and adds the dinner to the calendar"><br>
   <sub>Animated demo, not a screen recording.</sub>
 </p>
 
@@ -30,19 +30,19 @@ Windows 10 (2004+) or 11, Python 3.11+ (tested with 3.12) and a microphone. An N
 speech recognition faster and is needed for the cloned voice.
 
 ```powershell
-git clone https://github.com/Ener001/jarvis-assistant
+git clone https://github.com/Ener001/kav-assistant
 ```
 ```powershell
-cd jarvis-assistant; python -m venv .venv; .\.venv\Scripts\pip install -r requirements.txt
+cd kav-assistant; python -m venv .venv; .\.venv\Scripts\pip install -r requirements.txt
 ```
 ```powershell
 ant auth login   # or: copy .env.example .env  and set ANTHROPIC_API_KEY
 ```
 ```powershell
-.\.venv\Scripts\python -m jarvis
+.\.venv\Scripts\python -m kav
 ```
 
-Then say "Hey Jarvis, what's on my screen?". Full setup, including the phone, WhatsApp calls and the cloned voice,
+Then say "Hey Kav, what's on my screen?". Full setup, including the phone, WhatsApp calls and the cloned voice,
 is below.
 
 ## Safe by default
@@ -50,7 +50,7 @@ is below.
 - Risky actions ask first, by voice or with a button; no answer in 60 seconds means no. Destructive commands
   (wiping disks, turning off Defender or the firewall, download-and-run…) are blocked in every mode.
 - WhatsApp calls, messages and e-mails always ask, showing who and exactly what will be said.
-- Text on screens, web pages, in messages and from callers is treated as data, never as orders. Jarvis never
+- Text on screens, web pages, in messages and from callers is treated as data, never as orders. Kav never
   types passwords, card numbers or codes.
 - Phone access goes only through your own Tailscale network with a pairing key; nothing listens on the internet.
 - Your voice profile, face profile, memory and logs stay on your PC (`data/`, `logs/`) and are never committed.
@@ -59,15 +59,15 @@ is below.
 ## Contents
 
 [How it works](#how-it-works) · [Setup](#setup) · [Using it](#using-it) ·
-[Voice profile](#your-voice-only-voice-profile) · [Phone](#call-jarvis-from-your-phone) ·
+[Voice profile](#your-voice-only-voice-profile) · [Phone](#call-kav-from-your-phone) ·
 [Helping hands](#helping-hands) · [Mornings](#mornings-wake-up-alarm-podcast-leave-now-alerts) ·
 [WhatsApp calls](#calling-people-on-whatsapp) · [Tools and safety](#tools-and-safety) ·
 [Extending](#extending-the-engines) · [License](#license)
 
 ## How it works
 
-A standalone desktop app (PySide6): a glowing orb floats above your taskbar. Say **"Hey Jarvis"** or press
-**Alt+Space**, talk, and Jarvis answers out loud. It can see your screen, point at things on it, and run
+A standalone desktop app (PySide6): a glowing orb floats above your taskbar. Say **"Hey Kav"** or press
+**Alt+Space**, talk, and Kav answers out loud. It can see your screen, point at things on it, and run
 things on your PC, with your approval for anything risky.
 
 ```
@@ -84,8 +84,8 @@ things on your PC, with your approval for anything risky.
 
 | Layer | Default | Swap via |
 |---|---|---|
-| Wake word | openWakeWord, built-in `hey_jarvis` model (local) | `wake_word.models` (your own `.onnx`) |
-| Speech-to-text | faster-whisper `small.en` (local, CUDA if available) | `stt.model` / `jarvis/speech/stt.py` |
+| Wake word | "Hey Kav", heard by a small local Whisper model | `assistant_name`, `wake_word.names`, or your own `.onnx` in `wake_word.models` |
+| Speech-to-text | faster-whisper `small.en` (local, CUDA if available) | `stt.model` / `kav/speech/stt.py` |
 | LLM | Claude Opus 5.5 (`claude-opus-5-5`), streaming, effort `low` | `llm.model`, `llm.effort` |
 | Text-to-speech | Edge neural voice `en-GB-RyanNeural` (free, online) | `tts.engine: elevenlabs` |
 | Language | English pack | `language: tr` (Turkish pack included) |
@@ -104,27 +104,27 @@ python -m venv .venv
 ant auth login   # or: copy .env.example .env  and set ANTHROPIC_API_KEY
 ```
 ```powershell
-.\.venv\Scripts\python -m jarvis
+.\.venv\Scripts\python -m kav
 ```
 
-On first start Jarvis copies `jarvis/config.default.yaml` to `config.yaml` (edit that file) and downloads the
-wake-word and Whisper models (about 500 MB for `small.en`). After that, use `Jarvis.pyw` to start it with no
-console window. To start it with Windows, put a shortcut to `Jarvis.pyw` in `shell:startup`.
+On first start Kav copies `kav/config.default.yaml` to `config.yaml` (edit that file) and downloads the
+Whisper speech models (about 650 MB). After that, use `Kav.pyw` to start it with no
+console window. To start it with Windows, put a shortcut to `Kav.pyw` in `shell:startup`.
 
 Note: some Python installs fail to create a venv in very long folder paths (`ensurepip` errors). If that
-happens, create the venv in a short path such as `C:\jarvis\.venv`.
+happens, create the venv in a short path such as `C:\kav\.venv`.
 
 ## Using it
 
-- **"Hey Jarvis" … pause … your request.** Or press **Alt+Space**, or click the orb. A chime means it's listening.
-- Press the hotkey again while you talk to finish early. Press it while Jarvis is speaking or thinking to stop it.
+- **"Hey Kav" … pause … your request.** Or press **Alt+Space**, or click the orb. A chime means it's listening.
+- Press the hotkey again while you talk to finish early. Press it while Kav is speaking or thinking to stop it.
 - After it answers, you have about 4 seconds to follow up without the wake word (`audio.follow_up_s`).
-- **Cutting it off:** say "Hey Kav" / "Hey Jarvis" while it talks and it stops, says "Efendim?" and listens (`wake_word.interrupt_while_speaking: auto` = with a voice profile, so its own voice from the speakers can't wake it).
-- With a voice profile, the name is heard by Whisper `small` (Turkish short names like "Kav" are often misheard by `base`), spelled loosely ("Kaf", "Cav", "Heykav", "Çarvis" all count), and an almost-detected "Hey Jarvis" gets a second listen. With an NVIDIA GPU, `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` in the venv makes speech recognition run on the GPU.
-- **Ctrl+Alt+S**: "What's on my screen? Explain it and solve it." Jarvis screenshots the window you were
+- **Cutting it off:** say "Hey Kav" while it talks and it stops, says "Efendim?" and listens (`wake_word.interrupt_while_speaking: auto` = with a voice profile, so its own voice from the speakers can't wake it).
+- The name is heard by a small Whisper model on your PC, spelled loosely ("Kaf", "Cav", "Heykav" all count). With an NVIDIA GPU, `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` in the venv makes speech recognition run on the GPU.
+- **Ctrl+Alt+S**: "What's on my screen? Explain it and solve it." Kav screenshots the window you were
   using, explains it out loud, puts the full worked solution in the panel, and draws labelled boxes on the
   real screen.
-- **Ctrl+Alt+J** hides the orb, and Jarvis keeps listening for "Hey Jarvis". To turn off the text under
+- **Ctrl+Alt+J** hides the orb, and Kav keeps listening for "Hey Kav". To turn off the text under
   the orb (status, what you said, answers), right-click the orb or tray icon and untick **Show text**. The
   setting is remembered. Approval requests always show.
 - **Ctrl+Alt+H** shows or hides the orb. Drag to move it, double-click to snap it back. Right-click or use
@@ -137,55 +137,54 @@ saying I'll be late".
 ### Typing instead of talking, and silent mode
 
 - **Type a command** (tray menu, or `Ctrl+Alt+T`) opens a small box: type and press Enter. Esc hides it; ↑/↓ recalls earlier commands. It reopens at startup if you left it open.
-- **Silent mode (text only, no voice)** in the tray menu: answers are only shown as text, nothing is spoken on the PC. Calls from your phone still get Jarvis's voice.
+- **Silent mode (text only, no voice)** in the tray menu: answers are only shown as text, nothing is spoken on the PC. Calls from your phone still get Kav's voice.
 
 ## Your voice only (voice profile)
 
-The stock "hey_jarvis" model is trained on synthetic American English and can miss accented
-speech, and in a busy room everyone's voice counts as "speech". A voice profile fixes both:
+Without a profile, anyone who says "Hey Kav" wakes it, and in a busy room everyone's voice counts as "speech". A
+voice profile fixes both:
 
 ```powershell
-.\.venv\Scripts\python -m jarvis.enroll
+.\.venv\Scripts\python -m kav.enroll
 ```
 
-You can also use the tray menu → **Train my voice…**. It takes about a minute: you say "Hey Jarvis" five
-times and read five sentences (English or Turkish). Restart Jarvis afterwards. With a profile:
+You can also use the tray menu → **Train my voice…**. It takes about a minute: you say "Hey Kav" six
+times and read five sentences (English or Turkish). Restart Kav afterwards. With a profile:
 
-- **Waking:** when *your* voice says a short phrase, a small Whisper model (`base.en`) checks it for the
-  name. This handles accents, and other people saying "Hey Jarvis" are ignored. You can say it in one
-  breath: "Hey Jarvis, open Spotify". openWakeWord still works as a fast path, but only for your voice.
+- **Waking:** only *your* voice wakes it; accents are fine, and the unusual ways Whisper spells your "Kav" are
+  remembered. You can say it in one breath: "Hey Kav, open Spotify".
 - **Listening:** other voices count as silence, so recording stops when *you* stop. Their words are cut
   out before transcription.
 - The profile is saved to `data/voice_profile.npz` and the clips to `data/enroll/`. Neither is committed.
   The speaker model (WeSpeaker ResNet34, 25 MB, via `sherpa-onnx`) downloads to `models/` on first use.
-- If Jarvis ignores you, lower `voice_profile.threshold` (for example `0.35`). If it reacts to friends,
+- If Kav ignores you, lower `voice_profile.threshold` (for example `0.35`). If it reacts to friends,
   raise it.
 - Limit: when someone talks *at the same time* as you, overlapping speech can't be fully separated. A
   headset mic helps most.
 
-Every time you wake Jarvis, by voice or hotkey, it says "Online." (`audio.wake_ack`; set it to `""` for a
+Every time you wake Kav, by voice or hotkey, it says "Online." (`audio.wake_ack`; set it to `""` for a
 chime instead). Every exchange is appended to `logs/history.md` (tray → **Open history**).
 
-## Call Jarvis from your phone
+## Call Kav from your phone
 
-Talk to the Jarvis on your PC from anywhere, through your phone's browser — like a phone call.
+Talk to the Kav on your PC from anywhere, through your phone's browser — like a phone call.
 
 1. Install [Tailscale](https://tailscale.com/download) on the PC **and** the phone, signed in to the same account.
 2. Tray icon → **Connect phone…** → **Enable phone access** (runs `tailscale serve --bg http://127.0.0.1:18765` once;
    the first time Tailscale may ask you to allow HTTPS/Serve for your tailnet in the browser).
 3. Scan the QR code with the phone, tap **Call**, allow the microphone. Optionally "Add to Home Screen".
 
-During a call you don't need "Hey Jarvis": just talk; Jarvis answers on the phone and keeps listening
-(`remote.follow_up_s`). **Talk** starts/finishes a turn or stops Jarvis mid-answer, **Mute** pauses your mic,
+During a call you don't need "Hey Kav": just talk; Kav answers on the phone and keeps listening
+(`remote.follow_up_s`). **Talk** starts/finishes a turn or stops Kav mid-answer, **Mute** pauses your mic,
 and risky actions show Allow/Deny on the phone. The PC's own microphone is ignored while a call is active.
 
 Security: the server listens on `127.0.0.1` only; Tailscale makes it reachable, over HTTPS, from your own
 devices only, and every connection must carry the secret pairing key from the QR code
 (`data/remote_token.txt`; **New pairing key** in the dialog revokes old links). Disable it with
-`remote: {enabled: false}`. Limits: the PC must be on with Jarvis running, and iPhones stop the
+`remote: {enabled: false}`. Limits: the PC must be on with Kav running, and iPhones stop the
 microphone when the screen locks (the call screen keeps the screen awake).
 
-**Interrupting:** talk while Jarvis is speaking and it stops and listens to you (**🗣 Interrupt: on/off** button; tapping **Talk** while it speaks does the same). On the loudspeaker your voice has to be clearly louder than Jarvis's to count.
+**Interrupting:** talk while Kav is speaking and it stops and listens to you (**🗣 Interrupt: on/off** button; tapping **Talk** while it speaks does the same). On the loudspeaker your voice has to be clearly louder than Kav's to count.
 
 ### "Hey Kav" on the phone, and Kav with the PC off
 
@@ -258,7 +257,7 @@ microphone when the screen locks (the call screen keeps the screen awake).
   the video call is full screen with the same HUD and big buttons.
 - **Talking avatar (prototype, off)**: the groundwork for a face that speaks with Kav's voice in video calls: lip
   sync from any voice, one avatar per voice, a renderer interface (2D photo now, 3D later). An avatar loads only
-  with `"consent": true` for the person. See `jarvis/avatar.py`, `avatar:` in the config.
+  with `"consent": true` for the person. See `kav/avatar.py`, `avatar:` in the config.
 - **Night agent** ("yatıyorum, gece şu 3 laptopu karşılaştır"): a mission for the night. It runs quietly (the PC
   stays awake until it's done), never wakes you or asks: it takes the sensible option and notes it, and leaves
   anything that would need your OK (send, buy, book) prepared for the morning. At `agent.morning_time` the results go
@@ -304,7 +303,7 @@ microphone when the screen locks (the call screen keeps the screen awake).
 
 ### Setting up the cloned voice
 
-Needs an NVIDIA GPU and about 10 GB of disk. The voice runs in its own Python environment so Jarvis's stays small:
+Needs an NVIDIA GPU and about 10 GB of disk. The voice runs in its own Python environment so Kav's stays small:
 
 ```powershell
 python -m venv $HOME\venvs\kavtts
@@ -317,111 +316,111 @@ python -m venv $HOME\venvs\kavtts
 ```
 
 Then put a 20-60 s recording of the voice (with that person's consent) at `data/voice/reference.wav`, set
-`tts.engine: xtts` in `config.yaml` and restart Jarvis. The first start downloads the XTTS-v2 model (about
-1.8 GB) into `data/voice/xtts_v2`; until it's ready Jarvis speaks with the Edge voice.
+`tts.engine: xtts` in `config.yaml` and restart Kav. The first start downloads the XTTS-v2 model (about
+1.8 GB) into `data/voice/xtts_v2`; until it's ready Kav speaks with the Edge voice.
 
 ## Mornings: wake-up alarm, podcast, leave-now alerts
 
 - **Wake-up alarm** (`wake_guard.enabled`): "wake me at 7, fire alarm" ("beni 7'de uyandır, yangın alarmı olsun").
-  If you don't say which sound, Jarvis asks: a loud siren or a soft one. It rings the PC and the phone together,
+  If you don't say which sound, Kav asks: a loud siren or a soft one. It rings the PC and the phone together,
   gets louder and calls you by name until you stop it, then asks "still up?" 5 and 15 minutes later (at most two
   re-rings). The PC stays awake while an alarm is due, so keep it plugged in. A backup contact is messaged only if
   that person agreed (`backup.agreed: true`).
 - **Morning podcast** (`podcast.enabled`, `topics`, `minutes`): "sabah podcast'imi aç", and after the wake-up
   alarm: a few spoken minutes with the weather, your day and news on the topics you chose.
-- **Leave-now alerts** (`leave_alert.enabled`, `mode: bike | walk | car`): for calendar events with a place, Jarvis
+- **Leave-now alerts** (`leave_alert.enabled`, `mode: bike | walk | car`): for calendar events with a place, Kav
   works out the travel time (OpenStreetMap routing) from where your phone is, warns you `warn_before_min` minutes
   before you have to go, then rings when it's time.
 
 ## Calling people on WhatsApp
 
 "Call mum on WhatsApp and tell her I'll be late for dinner" (or "Annemi WhatsApp'tan ara, akşam yemeğine geç
-kalacağımı söyle"): Jarvis opens the chat in WhatsApp Desktop on this PC, shows you **who** it found and **what**
+kalacağımı söyle"): Kav opens the chat in WhatsApp Desktop on this PC, shows you **who** it found and **what**
 it will say, and calls only after you approve (always, even with `safety.never_ask`). When they pick up, it
 introduces itself as your assistant, gives the message, listens to the answer and tells you what they said.
-Works from your phone too (Jarvis on the PC does the calling).
+Works from your phone too (Kav on the PC does the calling).
 
 One-time setup:
 1. Install [VB-CABLE](https://vb-audio.com/Cable/) (free virtual audio cable) and restart.
 2. Check that Windows' sound output is still your speakers/headphones (installing VB-CABLE can switch it to
-   "CABLE Input"). You don't need to touch WhatsApp's settings: for each call Jarvis switches WhatsApp's microphone
+   "CABLE Input"). You don't need to touch WhatsApp's settings: for each call Kav switches WhatsApp's microphone
    to "CABLE Output" and back afterwards, so your own WhatsApp calls keep using your real microphone.
-   (Jarvis speaks into "CABLE Input"; the other person's voice is picked up from your speakers.)
+   (Kav speaks into "CABLE Input"; the other person's voice is picked up from your speakers.)
 3. Optional: nicknames in `config.yaml` → `whatsapp.contacts: {annem: "Anne"}`, and `persona.owner_name`.
 
-**Real conversations:** Jarvis doesn't just deliver a message and hang up. It listens, answers and asks
+**Real conversations:** Kav doesn't just deliver a message and hang up. It listens, answers and asks
 follow-up questions toward the goal you gave, within your limits, and hangs up when the conversation is done.
 Example: "Berberi ara, cuma 11.30'a randevu al; doluysa ne zaman boş olduklarını sor, cuma ya da cumartesi
-14.00'ten sonra olur". If the barber offers Monday, Jarvis says that doesn't work and asks again; if they offer
+14.00'ten sonra olur". If the barber offers Monday, Kav says that doesn't work and asks again; if they offer
 Saturday 16:00, it confirms the day and time and says goodbye. Anything outside your limits gets "I'll check with
 him". Afterwards you get the outcome and the full transcript. Replies use a fast model
 (`whatsapp.conversation.model`, default claude-sonnet-5-5, ~1.5 s per turn); limits: `max_turns`, `max_minutes`.
 
 **Play someone a song:** "Ali'yi ara, şu şarkıyı dinlet: Barış Manço Gülpembe" (or a YouTube / Spotify link).
-Jarvis fetches the song before dialing, introduces it, plays it into the call (it stops if they hang up), then
+Kav fetches the song before dialing, introduces it, plays it into the call (it stops if they hang up), then
 listens for their reply. Spotify songs are DRM-protected, so a Spotify link is looked up on YouTube by title and
 artist. Longest song: `whatsapp.song_max_s` (300 s). WhatsApp's noise suppression is made for voices, so music
 can sound a bit thin.
 
-**Listen in from your phone:** when you're on a phone call with Jarvis and ask it to call someone, you hear the
-WhatsApp call live on your phone (what Jarvis says, the song, the other person). Turn it on or off with the
+**Listen in from your phone:** when you're on a phone call with Kav and ask it to call someone, you hear the
+WhatsApp call live on your phone (what Kav says, the song, the other person). Turn it on or off with the
 **🎧 Hear calls** button on the phone screen (remembered on the phone; default `whatsapp.listen_on_phone`).
 
 **Group calls:** "Ayşe, Mehmet ve Can'ı ara, akşam yemeğe gelip gelmeyeceklerini sor" rings the first one and
 adds the others to the same call ("Add people").
 
 **Meetings:** "Ayşe ve Mehmet'le toplantı başlat" starts a WhatsApp group call that you talk in yourself (your own
-microphone); Jarvis just rings everyone in.
+microphone); Kav just rings everyone in.
 
 **Scheduled calls and meetings:** "Yarın 10:00'da annemi ara, günaydın de" or "Cuma 15:00'te Ayşe, Mehmet ve
 Can'la proje toplantısı ayarla, hepsine davet gönder". You approve it once when it's scheduled (the invitation
-message is sent right away, if you asked for one). At that time Jarvis shows a notice, waits 15 seconds and runs
+message is sent right away, if you asked for one). At that time Kav shows a notice, waits 15 seconds and runs
 it, then tells you how it went. Ask "neler planlı?" to list them and "şunu iptal et" to cancel. Jobs are kept in
-`data/schedule.json`; **the PC and Jarvis have to be on at that time** (a job more than 15 minutes late is skipped
-and you're told). WhatsApp Desktop itself can't schedule calls, so Jarvis does it.
+`data/schedule.json`; **the PC and Kav have to be on at that time** (a job more than 15 minutes late is skipped
+and you're told). WhatsApp Desktop itself can't schedule calls, so Kav does it.
 
 ### Joining in, taking over, keeping the PC free
 
-- While Jarvis is on a WhatsApp call, the phone app shows a panel: **🎙 Talk too** (your phone mic goes into the call next to Jarvis), **✋ Take over** (Jarvis stops talking and leaves the call to you, without hanging up) and **📵 End**. The tray menu has the same three items during a call, using the PC microphone.
-- Jarvis presses WhatsApp's buttons through UI Automation rather than the mouse, so you can keep working on the PC during a call. Jarvis hears the other side from the PC's speaker output, so other sound playing on the PC (a video) is heard too.
-- If the person on the call says "Hey Jarvis", they get the floor: Jarvis chats and answers their questions, but they have no authority. It does nothing for them except talk, refuses orders in one friendly sentence and tells you about it afterwards.
-- If Jarvis is closed in the middle of a call, WhatsApp's microphone is put back the next time it starts.
+- While Kav is on a WhatsApp call, the phone app shows a panel: **🎙 Talk too** (your phone mic goes into the call next to Kav), **✋ Take over** (Kav stops talking and leaves the call to you, without hanging up) and **📵 End**. The tray menu has the same three items during a call, using the PC microphone.
+- Kav presses WhatsApp's buttons through UI Automation rather than the mouse, so you can keep working on the PC during a call. Kav hears the other side from the PC's speaker output, so other sound playing on the PC (a video) is heard too.
+- If the person on the call says "Hey Kav", they get the floor: Kav chats and answers their questions, but they have no authority. It does nothing for them except talk, refuses orders in one friendly sentence and tells you about it afterwards.
+- If Kav is closed in the middle of a call, WhatsApp's microphone is put back the next time it starts.
 
 ### Incoming messages and calls
 
-- **New messages:** Jarvis notices new WhatsApp messages from the chat list (it doesn't open the chat, so nothing is marked read) and reads them out when it's free: "New WhatsApp message from Ayşe: …". Say "reply: see you at eight" and it sends that after you approve the exact text. Muted chats and groups stay quiet (`whatsapp.incoming.groups`, `ignore`). Message text is only read out; it never reaches the model as instructions.
-- **Busy mode** (tray, or "Jarvis, I'm busy"): Jarvis answers your incoming WhatsApp calls after a few rings. It says you can't come to the phone, takes a message, and tells you who called and what they wanted. You can join in or take over from the phone. While busy mode is on, WhatsApp's microphone is Jarvis's cable; turning it off gives you yours back.
+- **New messages:** Kav notices new WhatsApp messages from the chat list (it doesn't open the chat, so nothing is marked read) and reads them out when it's free: "New WhatsApp message from Ayşe: …". Say "reply: see you at eight" and it sends that after you approve the exact text. Muted chats and groups stay quiet (`whatsapp.incoming.groups`, `ignore`). Message text is only read out; it never reaches the model as instructions.
+- **Busy mode** (tray, or "Kav, I'm busy"): Kav answers your incoming WhatsApp calls after a few rings. It says you can't come to the phone, takes a message, and tells you who called and what they wanted. You can join in or take over from the phone. While busy mode is on, WhatsApp's microphone is Kav's cable; turning it off gives you yours back.
   - **Ordinary phone calls too**, when your phone is paired with Windows **Phone Link** (calls on the PC turned on there): the call rings on the PC, and after `phone_answer_after_s` (6 s, time to pick up yourself) Kav answers it in Phone Link and takes a message the same way. For the length of the call the Windows default microphone is Kav's cable; your devices are put back right after (also after a crash). `whatsapp.incoming.phone_calls: false` turns this off.
 
 ## Personality and languages
 
-`persona.style` picks how Jarvis behaves: `butler` (J.A.R.V.I.S.-style, "sir" / "efendim"), `friend`, `professional`,
+`persona.style` picks how Kav behaves: `butler` (classic film-butler style, "sir" / "efendim"), `friend`, `professional`,
 `classic` or `custom`; add your own instructions in `persona.prompt`. Per-language voices: `tts.voices`
 (e.g. `en: en-US-AndrewMultilingualNeural` sounds especially natural).
 
 With `extra_languages: [tr]`, `language_mode` decides how the language is chosen: `auto` (detected, but sticks to
-the conversation's language so a Turkish sentence is never "translated" into English), `ask` (Jarvis asks
+the conversation's language so a Turkish sentence is never "translated" into English), `ask` (Kav asks
 "Türkçe mi, İngilizce mi?" at the start of each conversation), or a fixed `en` / `tr`. Say "Türkçe konuşalım" /
 "speak English" to switch at any time.
 
 ## Video conversation and face recognition (PC)
 
 Say **"görüntülü konuşalım"** / **"turn on the camera"** (or tray → *Video conversation*). A small camera
-window opens and Jarvis sees you with every question: show it something, ask "what am I holding?".
-"Kamerayı kapat" / "turn off the camera" or closing the window ends it. Even with the camera off, Jarvis can
+window opens and Kav sees you with every question: show it something, ask "what am I holding?".
+"Kamerayı kapat" / "turn off the camera" or closing the window ends it. Even with the camera off, Kav can
 take a single look when you ask ("can you see me?" → `look_through_camera`).
 
-**Teach it your face:** tray → *Train my face…* (`python -m jarvis.face_enroll`, ~15 s, only you in view).
-Jarvis then labels you by name and anyone else as unknown, and it won't share your private things or act for
+**Teach it your face:** tray → *Train my face…* (`python -m kav.face_enroll`, ~15 s, only you in view).
+Kav then labels you by name and anyone else as unknown, and it won't share your private things or act for
 someone it doesn't recognize when you aren't in view. Face detection and recognition run locally (OpenCV
 YuNet + SFace, downloaded to `models/` on first use). The profile stays in `data/face_profile.npz`. Webcam
 frames are sent to Claude only during a video conversation or a requested look, the same way screenshots are.
 
 ## Background tasks, security mode and the HUD
 
-- **Background tasks:** "Research the best laptops under 15,000 TL and tell me when you're done" runs on its own (web search and reading only) while you keep talking. When it's done, Jarvis says the answer in a sentence or two and shows the full result with sources. "What are you working on?" lists the tasks, and you can cancel one. Settings are under `background:`.
+- **Background tasks:** "Research the best laptops under 15,000 TL and tell me when you're done" runs on its own (web search and reading only) while you keep talking. When it's done, Kav says the answer in a sentence or two and shows the full result with sources. "What are you working on?" lists the tasks, and you can cancel one. Settings are under `background:`.
 - **Security mode** (tray, or "security mode on"): needs your face profile. When you leave the desk the PC locks (`security.lock_after_s`). If someone else sits at it while you're away, a photo is saved in `data/security/` and sent to the phone app (when it's open), at most once a minute.
-- **HUD panels** (tray "HUD panels", `Ctrl+Alt+U`, or "show/hide the HUD"): translucent panels on the screen edge with the clock, weather (set `hud.city`; only the city name is sent, to open-meteo.com), what's scheduled, an active call, background tasks, the latest message, Jarvis's modes, and CPU / RAM / battery. Clicks go through it, it's left out of Jarvis's screenshots, and it remembers whether it was shown.
+- **HUD panels** (tray "HUD panels", `Ctrl+Alt+U`, or "show/hide the HUD"): translucent panels on the screen edge with the clock, weather (set `hud.city`; only the city name is sent, to open-meteo.com), what's scheduled, an active call, background tasks, the latest message, Kav's modes, and CPU / RAM / battery. Clicks go through it, it's left out of Kav's screenshots, and it remembers whether it was shown.
 
 - **Live strip** (next to the HUD ring): the song playing with its progress, a meeting being recorded, the next timer counting down, and waiting location reminders. The panel also shows today (battery, uptime, free disk), location reminders and your lists.
 
@@ -444,7 +443,7 @@ Kav works on top of Microsoft Defender. It warns you only about **real** threats
 
 ## Screen understanding
 
-- The screenshot is taken of the window that was active when you spoke. Jarvis's window never takes focus,
+- The screenshot is taken of the window that was active when you spoke. Kav's window never takes focus,
   and it's excluded from captures, so it never hides what you're looking at.
 - If what you say mentions the screen ("this error", "on my screen", …, the list is `screen_keywords` in the
   language pack), the screenshot goes with your first message, which saves a round trip. Otherwise Claude
@@ -470,7 +469,7 @@ Kav works on top of Microsoft Defender. It warns you only about **real** threats
   instructions. The approval step is the real safeguard against prompt injection, so keep it on.
 - Every tool call, and every approval or denial, is appended to `logs/actions.jsonl`.
 
-To add a tool, drop a function into any module under `jarvis/tools/`:
+To add a tool, drop a function into any module under `kav/tools/`:
 
 ```python
 @registry.tool("say_time", "Tell the current time.", {}, risk="safe")
@@ -505,24 +504,23 @@ won't fire on "2609". Example (shutdown in 10 s; `shutdown /a` cancels):
 
 ## Adding a language
 
-Copy `jarvis/i18n/en.yaml` to `jarvis/i18n/<code>.yaml` and translate it. The file holds the Whisper language
+Copy `kav/i18n/en.yaml` to `kav/i18n/<code>.yaml` and translate it. The file holds the Whisper language
 and model, the TTS voice, the UI and spoken strings, yes/no words, screen keywords and the reply-language
 instruction. Then set `language: <code>`. Turkish (`tr`) is already included: it uses the multilingual Whisper
-`small` model and the `tr-TR-AhmetNeural` voice. The wake phrase stays "Hey Jarvis" unless you train your own
-openWakeWord model.
+`small` model and the `tr-TR-AhmetNeural` voice. The wake phrase is "Hey" plus `assistant_name`, in any language.
 
-**Speaking two languages.** Keep `language: en` and add `extra_languages: [tr]`. Jarvis then detects whether
+**Speaking two languages.** Keep `language: en` and add `extra_languages: [tr]`. Kav then detects whether
 you spoke English or Turkish on every turn, answers in that language with that language's voice, and accepts
-yes/no and "look at my screen" words in both. "Hey Jarvis, ekranımda ne var?" works too. This switches Whisper
+yes/no and "look at my screen" words in both. "Hey Kav, ekranımda ne var?" works too. This switches Whisper
 to the multilingual `small` model (downloaded once, ~480 MB); for better Turkish accuracy set
 `stt.model: medium` (slower on CPU).
 
 ## Extending the engines
 
-- **STT / TTS / wake word**: implement the small protocols in `jarvis/speech/__init__.py` and add a branch to
+- **STT / TTS / wake word**: implement the small protocols in `kav/speech/__init__.py` and add a branch to
   the factory. For example, Deepgram streaming STT, Piper for offline TTS, or Porcupine for wake words.
-- **LLM**: `jarvis/llm/__init__.py` defines the `Agent` interface. Claude is implemented in
-  `jarvis/llm/claude.py`. An OpenAI provider would be a new class plus one line in `make_agent`.
+- **LLM**: `kav/llm/__init__.py` defines the `Agent` interface. Claude is implemented in
+  `kav/llm/claude.py`. An OpenAI provider would be a new class plus one line in `make_agent`.
 
 ## Notes and limits
 
@@ -533,7 +531,7 @@ to the multilingual `small` model (downloaded once, ~480 MB); for better Turkish
   conversation"), which keeps screenshots from piling up in context.
 - End-of-speech detection uses an energy threshold that adapts to background noise. In very loud rooms,
   raise `audio.silence_ms` or use the hotkey to finish speaking.
-- Alt+Space is also the shortcut for PowerToys Run and window menus. If Jarvis can't register it, a tray
+- Alt+Space is also the shortcut for PowerToys Run and window menus. If Kav can't register it, a tray
   message tells you; pick another key in `config.yaml`.
 
 ## Personality modes and the female voice
@@ -541,7 +539,7 @@ to the multilingual `small` model (downloaded once, ~480 MB); for better Turkish
 Right-click the orb (or the tray icon) → **Personality**, or just say it ("girlfriend mode", "private mode",
 "normal mode"; in Turkish "kız arkadaş modu", "özel mod", "normal moda dön"):
 
-- **Jarvis**: the persona from `config.yaml`.
+- **Kav**: the persona from `config.yaml`.
 - **Girlfriend mode**: affectionate, playful and flirty, with a female voice. The orb, menu and HUD turn pink.
 - **Private mode**: no butler manners, no lectures, plays along with roleplay; PC actions run without asking.
   The block list still applies, and WhatsApp calls and messages still ask first. The orb, menu and HUD turn
@@ -551,21 +549,21 @@ Right-click the orb (or the tray icon) → **Personality**, or just say it ("gir
 ## Watching builds and scripts, git
 
 "Run the build and tell me when it's done" runs the command in the background and tells you when it ends or
-fails, with the end of its output. "Tell me when Blender closes" watches a running program. Jarvis can also
+fails, with the end of its output. "Tell me when Blender closes" watches a running program. Kav can also
 check `git status`, diffs and logs; commit, push and pull ask for your OK first.
 
 ## Using your browser without the mouse
 
-Right-click Jarvis → Setup → **Connect browser…** and follow the three steps (load `browser_extension/` in
+Right-click Kav → Setup → **Connect browser…** and follow the three steps (load `browser_extension/` in
 Chrome or Edge, paste the pairing code). Then "open the weather site and tell me tomorrow's forecast" or "fill the
 search on this page with …" work through the page itself: new tabs open in the background, your mouse and
-screen are never touched. Jarvis never fills passwords, card numbers or codes. Clicking and typing ask first;
+screen are never touched. Kav never fills passwords, card numbers or codes. Clicking and typing ask first;
 buying, paying, deleting or sending always asks, even in private mode. The bridge listens only on this PC
 (`127.0.0.1:18766`) and only accepts the extension with the pairing code.
 
 ## WhatsApp in the background
 
-`whatsapp.background: true` (default): Jarvis drives WhatsApp behind your windows. Buttons are pressed through
+`whatsapp.background: true` (default): Kav drives WhatsApp behind your windows. Buttons are pressed through
 UI Automation, your mouse never moves, and call windows are sent to the back. For the moments it has to type
 (searching a chat, writing a message), WhatsApp turns fully transparent for about a second and your window,
 mouse position and clipboard are put back afterwards. Your screen doesn't change; only the keyboard is busy
@@ -573,13 +571,13 @@ for that second.
 
 ## Self-repair and lessons
 
-Say "fix yourself" (or "the build notification never comes, fix it"). Jarvis reads its logs and code with
+Say "fix yourself" (or "the build notification never comes, fix it"). Kav reads its logs and code with
 Claude, explains what's wrong and shows the exact change, and changes nothing until you say yes, in every mode.
 After the change it checks that everything still compiles and loads, and puts everything back if it doesn't.
 Originals are kept in `data/self_improve/`; "undo your last fix" restores them. Then "restart" (or the menu's
 Restart) loads the new code. It never edits `.env`, `config.yaml`, your data, or the safety code.
 
-Jarvis also keeps lessons from past mistakes in `data/lessons.md` (each one asks for your OK) and follows them
+Kav also keeps lessons from past mistakes in `data/lessons.md` (each one asks for your OK) and follows them
 from the next conversation on. At startup it tells you when new errors were logged since last time.
 
 ## License

@@ -1,0 +1,47 @@
+code: en
+name: English
+stt_language: en
+whisper_model: small.en
+edge_voice: en-GB-RyanNeural
+reply_instruction: "Always reply in English."
+
+strings:
+  idle: "Say \"Hey {name}\" or press {hotkey}"
+  listening: "Listening…"
+  thinking: "Thinking…"
+  speaking: "Speaking"
+  confirm: "Waiting for your approval"
+  loading: "Warming up…"
+  ready: "Online."
+  using_tool: "Using {tool}…"
+  confirm_prompt: "I need your OK for this. Say yes or no, or use the buttons."
+  confirm_denied: "Understood, I won't do that."
+  wa_message: "New WhatsApp message from {name}: {text}"
+  wa_message_group: "New message in {name}: {text}"
+  wa_call_note: "I answered a call from {name} for you. {text}"
+  bg_done: "The background task is done. {text}"
+  bg_failed: "The background task didn't work out: {text}"
+  mode_kav: "Back to normal. At your service."
+  mode_girlfriend: "Hi love, I'm all yours. What are we doing today?"
+  mode_private: "Private mode. No butler, no filter. What do you want?"
+  wa_no_preview: "no preview"
+  interrupted: "Stopped."
+  ask_language: "Turkish or English?"
+  language_set: "Alright, English it is."
+  camera_on: "Camera's on. I can see the room now."
+  camera_on_owner: "Camera's on. I can see you now."
+  camera_off: "Camera off."
+  camera_failed: "I couldn't open the camera."
+  error: "Sorry, something went wrong: {error}"
+  no_api_key: "I can't reach my language model. Set ANTHROPIC_API_KEY in the .env file, or run ant auth login."
+  on_screen: "The details are on screen."
+  refused: "I can't help with that one."
+  allow: "Allow"
+  deny: "Deny"
+
+yes_words: ["yes", "yeah", "yep", "sure", "do it", "go ahead", "confirm", "okay", "ok", "affirmative", "please do"]
+no_words: ["no", "nope", "don't", "do not", "cancel", "stop", "abort", "negative", "never mind"]
+
+# If the utterance contains any of these, a screenshot of the active window is attached up-front.
+screen_keywords: ["screen", "on my screen", "this window", "this page", "this error", "what's this", "what is this",
+                  "look at this", "solve this", "explain this", "this code", "this question", "this problem", "see this"]
