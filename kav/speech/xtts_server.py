@@ -91,6 +91,10 @@ def trim(a, sr: int, lead_s: float = 0.03, tail_s: float = 0.16):
 class Voice:
     def __init__(self, ref: str, device: str = "cuda"):
         import torch
+        # transformers loads scikit-learn at import for a feature the voice never uses; Windows' Smart App Control
+        # blocks some of its files, and then the whole server couldn't start. So it isn't loaded at all.
+        import transformers.utils.import_utils as _tiu
+        _tiu._sklearn_available = False
         from TTS.tts.configs.xtts_config import XttsConfig
         from TTS.tts.models.xtts import Xtts
         self.torch = torch
