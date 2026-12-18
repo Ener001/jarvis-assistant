@@ -1547,6 +1547,8 @@ class Orchestrator:
             self.browser = BrowserBridge(int((self.cfg.get("browser") or {}).get("port", 18766)))
             await self.browser.start()
             self.ctx.extra["browser"] = self.browser
+            from . import media
+            media.set_browser(self.browser, asyncio.get_running_loop())   # every playing tab for the HUD
         except Exception:
             log.exception("browser bridge failed to start")
 

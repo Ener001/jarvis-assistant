@@ -11,7 +11,8 @@
 - Context cards: Kav shows weather, git status or a list as a card for ~10 s instead of reading it out.
 - Game mode: when a full-screen app is in front, only a thin strip (time, CPU / GPU, notifications) stays.
 
-Only the approval card takes clicks; every other layer lets clicks through to what's behind it. Animations run
+Only the approval card and the small grip tab on each movable panel's top edge take clicks (the tab drags the
+panel); every other part of a layer lets clicks through to what's behind it. Animations run
 only while a layer is visible (the ambient ring at a low frame rate); data arrives through Qt signals. All layers
 are left out of Kav's own screenshots. Show / hide: tray "HUD panels" or Ctrl+Alt+U.
 """
@@ -226,6 +227,7 @@ class Layer(QWidget):
         self._last = time.monotonic()
         self.timer = QTimer(self, timeout=self._step)
         self._excluded = False
+        self.grip: Grip | None = None                   # always on: the small tab you drag the layer by
 
     def fade(self, on: bool):
         self.target = 1.0 if on else 0.0
@@ -295,7 +297,25 @@ class Layer(QWidget):
     def resizeEvent(self, e):
         if self.handle is not None:
             self.handle.setGeometry(self.rect())
+        if self.grip is not None:
+            self.grip.follow()
         super().resizeEvent(e)
+
+    def moveEvent(self, e):
+        if self.grip is not None:
+            self.grip.follow()
+        super().moveEvent(e)
+
+    def showEvent(self, e):
+        if self.grip is not None:
+            self.grip.follow()
+            self.grip.show()
+        super().showEvent(e)
+
+    def hideEvent(self, e):
+        if self.grip is not None:
+            self.grip.hide()
+        super().hideEvent(e)
 
 
 class Handle(QWidget):
@@ -349,6 +369,67 @@ class Handle(QWidget):
             h = self.layer.height() + (60 if e.angleDelta().y() > 0 else -60)
             self.layer.setFixedHeight(max(260, min(h, self.layer.hud.screen_rect().height())))
             self.layer.hud.save_place(self.name)
+
+
+class Grip(QWidget):
+    """Always on: a small tab on the top edge of a panel. It's the only part of the panel that takes the mouse (the rest
+    stays click-through): drag = move the panel, double-click = back to its usual place. Kept in QSettings by the Hud."""
+    W, H = 56, 14
+
+    def __init__(self, layer: Layer, name: str, label: str):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+                         Qt.WindowDoesNotAcceptFocus)
+        self.layer, self.name = layer, name
+        self._grab: QPoint | None = None
+        self._excluded = False
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setFixedSize(self.W, self.H)
+        self.setCursor(Qt.SizeAllCursor)
+        self.setToolTip(label)
+        self.hide()
+
+    def follow(self):
+        """Centred on the layer's top edge; called whenever the layer moves, resizes, shows or hides."""
+        L = self.layer
+        self.move(L.x() + (L.width() - self.W) // 2, L.y() - self.H + 4)
+
+    def showEvent(self, e):
+        if not self._excluded:
+            self._excluded = True
+            try:
+                from .. import screen
+                screen.exclude_from_capture(int(self.winId()))
+            except Exception:
+                pass
+        super().showEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        acc = self.layer.hud.accent
+        p.setPen(Qt.NoPen)
+        p.setBrush(alpha(acc, 0.10))                    # painted, not transparent: Windows only gives a window the clicks
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7, 7)   # on pixels it actually paints
+        p.setBrush(alpha(acc, 0.75))
+        p.drawRoundedRect(QRectF(self.W / 2 - 14, self.H / 2 - 2, 28, 4), 2, 2)
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._grab = e.globalPosition().toPoint() - self.layer.pos()
+
+    def mouseMoveEvent(self, e):
+        if self._grab is not None and e.buttons() & Qt.LeftButton:
+            self.layer.move(e.globalPosition().toPoint() - self._grab)
+
+    def mouseReleaseEvent(self, e):
+        if self._grab is not None:
+            self._grab = None
+            self.layer.hud.save_place(self.name)
+
+    def mouseDoubleClickEvent(self, e):
+        self.layer.hud.reset_place(self.name)
 
 
 class ArrangeBar(QWidget):
@@ -795,18 +876,24 @@ class ActionCard(Layer):
 class LiveStrip(Layer):
     """Next to the ring: what's going on right now, one row each - the song playing (with progress), a meeting being
     recorded, the next timer counting down, a location reminder waiting. Hidden when there's nothing."""
-    W, ROW = 300, 40
+    W, ROW, MAX = 300, 40, 5
 
     def __init__(self, hud):
         super().__init__(hud, continuous_fps=4)
         self.rows: list[dict] = []
         self.setFixedSize(self.W, Ring.S)
 
+    def fit(self):
+        """Taller when there are more rows than fit next to the ring (two videos and a timer)."""
+        h = max(Ring.S, 20 + self.ROW * min(len(self.rows), self.MAX))
+        if h != self.height():
+            self.setFixedHeight(h)
+
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         h = self.hud
-        rows = self.rows[:3]
+        rows = self.rows[:LiveStrip.MAX]
         if not rows:
             p.end()
             return
@@ -888,6 +975,8 @@ class Hud(QObject):
         self.store = QSettings("Kav", "Kav")              # where you dragged the panels to (arrange mode)
         self.arranging = False
         self._bar: ArrangeBar | None = None
+        for name, (layer, label) in self.movable().items():
+            layer.grip = Grip(layer, name, label)       # always on: drag a panel by its tab, no arrange mode needed
         self._place()
         bus = orch.bus
         bus.state_changed.connect(self._on_state)
@@ -1161,6 +1250,7 @@ class Hud(QObject):
         self.sections = self._collect()
         if self.arranging:                               # everything stays on screen while you move it
             self.live.rows = self.live_rows()
+            self.live.fit()
             self.panel.update()
             self.live.update()
             return
@@ -1174,6 +1264,7 @@ class Hud(QObject):
         self.game.fade(False)
         self.ring.fade(True)
         self.live.rows = self.live_rows()
+        self.live.fit()
         self.live.fade(bool(self.live.rows))
         self.live.update()
         self.panel.fade(self.style == "full" or working)
@@ -1304,8 +1395,7 @@ class Hud(QObject):
         try:
             from .. import media
             media.want(8)
-            m = media.latest()
-            if m and m.get("title") and m.get("status") in ("Playing", "Paused"):
+            for m in media.playing_all()[:3]:            # every video / song playing, one row each
                 app = (m.get("app") or "").split("!")[0].replace(".exe", "").split(".")[-1]
                 pos, ln = float(m.get("pos") or 0), float(m.get("len") or 0)
                 right = f"{int(pos // 60)}:{int(pos % 60):02d}" if ln else ""

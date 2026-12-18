@@ -178,10 +178,79 @@ def want(seconds: float = 6.0):
         _poller.start()
 
 
+_bridge = None                        # Kav's browser extension (set by the orchestrator): which tabs play sound
+_loop = None
+_tabs: tuple[float, list] = (0.0, [])
+
+
+def set_browser(bridge, loop):
+    global _bridge, _loop
+    _bridge, _loop = bridge, loop
+
+
+def _read_tabs():
+    """Chrome tells Windows about one media session only, however many tabs play: the extension lists them all."""
+    global _tabs
+    if _bridge is None or _loop is None or not getattr(_bridge, "connected", False):
+        _tabs = (0.0, [])
+        return
+    try:
+        import asyncio
+        got = asyncio.run_coroutine_threadsafe(_bridge.request("tabs", timeout=3), _loop).result(4)
+        _tabs = (time.monotonic(), [t for t in got or [] if t.get("audible") and not t.get("muted")])
+    except Exception as e:
+        log.debug("audible tabs unavailable: %s", e)
+        _tabs = (0.0, [])
+
+
 def _poll():
     while time.monotonic() < _want_until:
         sessions()
+        _read_tabs()
         time.sleep(2.5)
+
+
+def _tab_title(t: dict) -> tuple[str, str]:
+    """('song title', 'YouTube') from a tab."""
+    title = re.sub(r"^\(\d+\)\s*", "", t.get("title") or "")                 # "(3) " unread counts
+    host = urllib.parse.urlparse(t.get("url") or "").hostname or ""
+    site = {"youtube.com": "YouTube", "music.youtube.com": "YouTube Music", "soundcloud.com": "SoundCloud",
+            "open.spotify.com": "Spotify", "twitch.tv": "Twitch", "netflix.com": "Netflix"}.get(
+        host.removeprefix("www.").removeprefix("m."), host.removeprefix("www."))
+    for tail in (" - YouTube Music", " - YouTube", " | Twitch", " - SoundCloud"):
+        title = title.removesuffix(tail)
+    return title.strip(), site
+
+
+def playing_all() -> list[dict]:
+    """Everything playing (or paused) right now, one entry each: every Chrome tab that plays sound (from the
+    extension) and the other players (Spotify, another browser...). Without the extension, Windows' sessions only."""
+    t, ss = _cache
+    tt, tabs = _tabs
+    fresh_tabs = tabs and time.monotonic() - tt < 15
+    out = []
+    for s in ss:
+        if s.get("status") not in ("Playing", "Paused") or not s.get("title"):
+            continue
+        if fresh_tabs and "chrome" in (s.get("app") or "").lower():
+            continue                                  # Chrome's tabs come from the extension below
+        s = dict(s)
+        if s.get("status") == "Playing" and s.get("len"):
+            s["pos"] = min(s["len"], s.get("pos", 0) + (time.monotonic() - t))
+        out.append(s)
+    if fresh_tabs:
+        chrome = next((s for s in ss if "chrome" in (s.get("app") or "").lower()), None)
+        for tab in tabs:
+            title, site = _tab_title(tab)
+            row = {"app": site, "title": title, "artist": "", "status": "Playing", "pos": 0, "len": 0, "tab": tab.get("id")}
+            if chrome and chrome.get("title") and chrome["title"] in title:     # Windows knows this one's progress
+                row.update(artist=chrome.get("artist") or "", pos=chrome.get("pos", 0), len=chrome.get("len", 0),
+                           status=chrome.get("status") or "Playing")
+                if row["status"] == "Playing" and row["len"]:
+                    row["pos"] = min(row["len"], row["pos"] + (time.monotonic() - t))
+            out.append(row)
+    out.sort(key=lambda s: s.get("status") != "Playing")
+    return out
 
 
 def latest() -> dict | None:

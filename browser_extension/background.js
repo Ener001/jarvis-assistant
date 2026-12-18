@@ -72,7 +72,8 @@ async function handle(m) {
   switch (m.type) {
     case "tabs": {
       const tabs = await chrome.tabs.query({});
-      return tabs.map((t) => ({id: t.id, title: t.title, url: t.url, active: t.active, window: t.windowId}));
+      return tabs.map((t) => ({id: t.id, title: t.title, url: t.url, active: t.active, window: t.windowId,
+                               audible: !!t.audible, muted: !!(t.mutedInfo && t.mutedInfo.muted)}));
     }
     case "open": {
       // new tabs open in the background (active: false) so the user's screen doesn't change
