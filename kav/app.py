@@ -395,7 +395,7 @@ def main():
     brains = QActionGroup(menu)
     brains.setExclusive(True)
     brain_actions = {}
-    for b_key, b_text in (("fast", "Fast (Haiku)"), ("balanced", "Balanced (Sonnet)"), ("smart", "Smart (Opus)"), ("fable", "Story (Fable)")):
+    for b_key, b_text in (("fast", "Fast (Haiku)"), ("balanced", "Balanced (Sonnet)"), ("smart", "Smart (Opus)")):
         a = QAction(b_text, menu, checkable=True)
         a.setActionGroup(brains)
         a.triggered.connect(lambda _=False, k=b_key: (orch.set_brain(k), settings.setValue("brain", k)))
