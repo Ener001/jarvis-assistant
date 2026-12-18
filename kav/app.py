@@ -56,7 +56,7 @@ def _tray_icon() -> QIcon:
 
 
 def main():
-    load_dotenv(ROOT_DIR / ".env")
+    load_dotenv(ROOT_DIR / ".env", override=True)    # the key in .env wins over an old one left in the environment
     _setup_logging()
     log = logging.getLogger("kav")
     if not _single_instance():
@@ -395,7 +395,7 @@ def main():
     brains = QActionGroup(menu)
     brains.setExclusive(True)
     brain_actions = {}
-    for b_key, b_text in (("fast", "Fast (Haiku)"), ("balanced", "Balanced (Sonnet)"), ("smart", "Smart (Opus)")):
+    for b_key, b_text in (("fast", "Fast (Haiku)"), ("balanced", "Balanced (Sonnet)"), ("smart", "Smart (Opus)"), ("fable", "Story (Fable)")):
         a = QAction(b_text, menu, checkable=True)
         a.setActionGroup(brains)
         a.triggered.connect(lambda _=False, k=b_key: (orch.set_brain(k), settings.setValue("brain", k)))

@@ -13,6 +13,14 @@ log = logging.getLogger(__name__)
 
 class OpenWakeWordDetector:
     def __init__(self, models: list[str], threshold: float = 0.5):
+        import sys
+        import types
+        # openwakeword's package loads its verifier-training code (scikit-learn) at import, which wake-word detection
+        # never uses; Windows' Smart App Control can block scikit-learn's files and then the detector fails to load.
+        if "openwakeword.custom_verifier_model" not in sys.modules:
+            stub = types.ModuleType("openwakeword.custom_verifier_model")
+            stub.train_custom_verifier = None
+            sys.modules["openwakeword.custom_verifier_model"] = stub
         import openwakeword
         from openwakeword.model import Model
 
