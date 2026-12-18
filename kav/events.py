@@ -45,5 +45,6 @@ class Bus(QObject):
     mode_changed = Signal(str)           # personality mode: kav | girlfriend | private (UI theme follows)
     security_changed = Signal(bool)      # security mode (webcam guard) on/off
     hud_changed = Signal(bool)           # HUD panels shown/hidden
+    hud_arrange = Signal(bool)           # HUD arrange mode: move the panels with the mouse
     busy_changed = Signal(bool)          # busy mode: Kav answers incoming WhatsApp calls
     wa_call = Signal(object)             # WhatsApp call Kav placed: dict(active, name, talk, source, takeover)

@@ -9,17 +9,22 @@ async function connect() {
   if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
   const t = await token();
   if (!t) return;
-  try { ws = new WebSocket(URL_BASE + encodeURIComponent(t)); } catch (e) { return; }
-  ws.onopen = () => { connected = true; };
-  ws.onclose = () => { connected = false; ws = null; };
-  ws.onerror = () => {};
-  ws.onmessage = async (ev) => {
+  // another connect() may have started while we awaited the token: don't open a second socket
+  if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+  let sock;
+  try { sock = new WebSocket(URL_BASE + encodeURIComponent(t) + "&v=" + chrome.runtime.getManifest().version); } catch (e) { return; }
+  ws = sock;
+  // handlers use their own socket: a closing old socket must not clear the current one
+  sock.onopen = () => { if (ws === sock) connected = true; };
+  sock.onclose = () => { if (ws === sock) { connected = false; ws = null; } };
+  sock.onerror = () => {};
+  sock.onmessage = async (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === "ping") return;
     let reply;
     try { reply = {id: msg.id, ok: true, result: await handle(msg)}; }
     catch (e) { reply = {id: msg.id, ok: false, error: String(e && e.message || e)}; }
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify(reply));
+    if (sock.readyState === 1) sock.send(JSON.stringify(reply));
   };
 }
 
@@ -35,7 +40,7 @@ chrome.runtime.onMessage.addListener((m, _s, reply) => {
   if (m.type === "status") token().then((t) => reply({connected, hasToken: !!t}));
   if (m.type === "set_token") chrome.storage.local.set({token: m.token}).then(() => {
     if (ws) try { ws.close(); } catch (e) {}
-    ws = null; connect(); reply({});
+    ws = null; connected = false; connect(); reply({});
   });
   return true;
 });

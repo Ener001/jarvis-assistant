@@ -71,10 +71,12 @@ class BrowserBridge:
             raise web.HTTPForbidden(text="bad token")
         ws = web.WebSocketResponse(heartbeat=25, max_msg_size=8 * 1024 * 1024)
         await ws.prepare(request)
-        if self.ws is not None and not self.ws.closed:
-            await self.ws.close()
-        self.ws = ws
-        log.info("browser extension connected (%s)", origin)
+        old, self.ws = self.ws, ws      # the new socket is current at once; requests never go to the closing one
+        if old is not None and not old.closed:
+            await old.close()           # the old handler's finally sees self.ws is not it, so it leaves self.ws alone
+        version = request.query.get("v", "")
+        log.info("browser extension connected (%s, version %s)", origin,
+                 version or "old: reload it in chrome://extensions")
         try:
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
@@ -98,8 +100,8 @@ class BrowserBridge:
         rid = next(self._ids)
         fut = asyncio.get_running_loop().create_future()
         self._waiting[rid] = fut
-        await self.ws.send_str(json.dumps({"id": rid, "type": type_, **kw}))
         try:
+            await self.ws.send_str(json.dumps({"id": rid, "type": type_, **kw}))
             data = await asyncio.wait_for(fut, timeout)
         finally:
             self._waiting.pop(rid, None)

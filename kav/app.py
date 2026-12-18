@@ -170,6 +170,10 @@ def main():
     hud_action.toggled.connect(on_hud)
     bus.hud_changed.connect(on_hud)                  # "Kav, HUD'u kapat" (hud tool)
     menu.addAction(hud_action)
+    arrange_action = QAction("Move HUD panels…", menu)
+    arrange_action.triggered.connect(lambda: (on_hud(True), hud.arrange(True)))
+    bus.hud_arrange.connect(lambda on: (on_hud(True), hud.arrange(on)))   # "panelleri taşı"
+    menu.addAction(arrange_action)
     if hud_on:
         QTimer.singleShot(1200, hud.show)
 
@@ -468,6 +472,7 @@ def main():
     nice.item(acts["Show / hide"], "show", key("show_window"))
     nice.item(text_action, "text", "", "Status, what you said and the answer under the orb")
     nice.item(hud_action, "hud", key("hud"), "Clock, weather, schedule, calls and system on the screen edge")
+    nice.item(arrange_action, "", "", "Drag the panels away from what you're working on")
     nice.item(video_action, "video", "", f"{cfg.assistant_name} sees you through the webcam")
     nice.item(gesture_action, "video", "", "Open your palm to the webcam: a menu opens; point, pinch or hold to pick, "
                                            "fist to close")

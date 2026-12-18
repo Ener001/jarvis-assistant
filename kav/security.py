@@ -147,7 +147,11 @@ async def security_tool(ctx, on: bool):
     return await g.set_on(bool(on))
 
 
-async def hud_tool(ctx, on: bool):
+async def hud_tool(ctx, on: bool, arrange: bool = False):
+    if arrange:
+        ctx.bus.hud_arrange.emit(True)
+        return ("Arrange mode is on: the user drags the panels with the mouse, double-clicks one to put it back, and "
+                "clicks Done at the top of the screen.")
     ctx.bus.hud_changed.emit(bool(on))
     return "HUD panels " + ("shown." if on else "hidden.")
 
@@ -182,7 +186,8 @@ def _register():
         ["title", "rows"],
     )(show_card_tool)
     registry.tool("hud", "Show or hide the HUD info panels on the screen edge (clock, weather, schedule, calls, "
-                         "tasks, system).", {"on": {"type": "boolean"}}, ["on"])(hud_tool)
+                         "tasks, system). arrange=true: let the user move the panels with the mouse (when they're in the way).",
+                  {"on": {"type": "boolean"}, "arrange": {"type": "boolean"}}, ["on"])(hud_tool)
     registry.tool(
         "security_mode",
         "Turn security mode on or off: the webcam watches the desk; the PC locks when the user walks away, and if "

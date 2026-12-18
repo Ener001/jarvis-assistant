@@ -28,7 +28,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QGuiApplication, QLinearGradient, QPainter, QPainterPath,
                            QPen, QRadialGradient)
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
@@ -216,6 +216,8 @@ class Layer(QWidget):
             flags |= Qt.WindowTransparentForInput            # clicks go straight through
         super().__init__(None, flags)
         self.hud = hud
+        self.interactive = interactive
+        self.handle: Handle | None = None              # arrange mode: the frame you drag the layer by
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.k = 0.0                    # 0 hidden .. 1 fully drawn
@@ -264,6 +266,131 @@ class Layer(QWidget):
 
     def tick(self, dt: float):
         pass
+
+    def set_arrange(self, on: bool, name: str = "", label: str = ""):
+        """Arrange mode: the layer takes the mouse (to be dragged by its frame); otherwise clicks go through it."""
+        if on and self.handle is None:
+            self.handle = Handle(self, name, label)
+        visible = self.isVisible()
+        self.setWindowFlag(Qt.WindowTransparentForInput, not on and not self.interactive)
+        self._excluded = False                          # new window flags: a new native window, excluded again below
+        if self.handle is not None:
+            self.handle.setGeometry(self.rect())
+            self.handle.setVisible(on)
+            self.handle.raise_()
+        if on:
+            self.target, self.k = 1.0, 1.0
+            self.show()
+        elif visible:
+            self.show()
+        if self.isVisible():
+            self._excluded = True
+            try:
+                from .. import screen
+                screen.exclude_from_capture(int(self.winId()))
+            except Exception:
+                pass
+        self.update()
+
+    def resizeEvent(self, e):
+        if self.handle is not None:
+            self.handle.setGeometry(self.rect())
+        super().resizeEvent(e)
+
+
+class Handle(QWidget):
+    """Arrange mode, over a layer: a dashed frame with the layer's name. Drag = move the layer, double-click = back to
+    its usual place, mouse wheel on the side panel = taller / shorter. Kept in QSettings by the Hud."""
+
+    def __init__(self, layer: Layer, name: str, label: str):
+        super().__init__(layer)
+        self.layer, self.name, self.label = layer, name, label
+        self._grab: QPoint | None = None
+        self.setCursor(Qt.SizeAllCursor)
+        self.hide()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        acc = self.layer.hud.accent
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        p.setBrush(alpha(acc, 0.10))                    # not fully transparent: Windows only gives a window the clicks
+        pen = QPen(alpha(acc, 0.95), 2, Qt.DashLine)     # on pixels it actually paints
+        p.setPen(pen)
+        p.drawRoundedRect(r, 12, 12)
+        p.setFont(body(9.5))
+        tw = p.fontMetrics().horizontalAdvance(self.label) + 20
+        tag = QRectF(r.left() + 8, r.top() + 8, tw, 24)
+        p.setPen(Qt.NoPen)
+        p.setBrush(alpha(acc, 0.9))
+        p.drawRoundedRect(tag, 8, 8)
+        p.setPen(QColor(5, 8, 15))
+        p.drawText(tag, Qt.AlignCenter, self.label)
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._grab = e.globalPosition().toPoint() - self.layer.pos()
+
+    def mouseMoveEvent(self, e):
+        if self._grab is not None and e.buttons() & Qt.LeftButton:
+            self.layer.move(e.globalPosition().toPoint() - self._grab)
+
+    def mouseReleaseEvent(self, e):
+        if self._grab is not None:
+            self._grab = None
+            self.layer.hud.save_place(self.name)
+
+    def mouseDoubleClickEvent(self, e):
+        self.layer.hud.reset_place(self.name)
+
+    def wheelEvent(self, e):
+        if self.name == "panel":
+            h = self.layer.height() + (60 if e.angleDelta().y() > 0 else -60)
+            self.layer.setFixedHeight(max(260, min(h, self.layer.hud.screen_rect().height())))
+            self.layer.hud.save_place(self.name)
+
+
+class ArrangeBar(QWidget):
+    """Arrange mode: what to do, and the Done / Reset buttons, at the top of the screen."""
+
+    def __init__(self, hud, tr: bool):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setStyleSheet("QLabel{color:#E2E8F0;background:transparent;}"
+                           "QPushButton{border:0;border-radius:9px;padding:7px 16px;color:#E2E8F0;"
+                           "background:rgba(148,163,184,0.18);}QPushButton:hover{background:rgba(148,163,184,0.3);}"
+                           "QPushButton#done{background:#38BDF8;color:#04111d;}")
+        text = QLabel("Panelleri sürükle. Çift tık: eski yerine. Sağ panelde tekerlek: boyu." if tr else
+                      "Drag the panels. Double-click: back to its place. Wheel on the side panel: its height.")
+        text.setFont(body(10))
+        reset = QPushButton("Hepsini sıfırla" if tr else "Reset all")
+        done = QPushButton("Bitti" if tr else "Done", objectName="done")
+        reset.setFont(display(9))
+        done.setFont(display(9))
+        reset.clicked.connect(hud.reset_all)
+        done.clicked.connect(lambda: hud.arrange(False))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(20, 12, 12, 12)
+        lay.setSpacing(10)
+        lay.addWidget(text)
+        lay.addWidget(reset)
+        lay.addWidget(done)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(QColor(6, 12, 24, 235))
+        p.setPen(QPen(QColor("#38BDF8"), 1.2))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14, 14)
+        p.end()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter):
+            self.close_bar()
+
+    def close_bar(self):
+        self.hide()
 
 
 class Ring(Layer):
@@ -758,6 +885,9 @@ class Hud(QObject):
         self.action = ActionCard(self)
         self.live = LiveStrip(self)
         self._layers = (self.ring, self.voice, self.panel, self.alert_card, self.card, self.game, self.action, self.live)
+        self.store = QSettings("Kav", "Kav")              # where you dragged the panels to (arrange mode)
+        self.arranging = False
+        self._bar: ArrangeBar | None = None
         self._place()
         bus = orch.bus
         bus.state_changed.connect(self._on_state)
@@ -794,9 +924,105 @@ class Hud(QObject):
         self._card_pos = (g.right() - ContextCard.W - Panel.W - 2 * m if right else g.left() + Panel.W + 2 * m,
                           g.top() + 140)
         self._action_pos = (g.right() - ActionCard.W - m, g.bottom() - 24)
+        self._apply_saved()
+
+    # ---- arrange mode: move the panels with the mouse; the places are remembered
+    def movable(self) -> dict:
+        tr = getattr(getattr(self.orch, "lang", None), "stt_language", "en") == "tr"
+        L = (lambda a, b: a if tr else b)                                                    # noqa: E731
+        return {"ring": (self.ring, L("Saat", "Clock")), "live": (self.live, L("Şu an çalan", "Now playing")),
+                "panel": (self.panel, L("Sistem paneli", "System panel")), "voice": (self.voice, L("Ses çubuğu", "Voice bar")),
+                "card": (self.card, L("Bilgi kartları", "Info cards")), "action": (self.action, L("Onay kartı", "Approval card"))}
+
+    def screen_rect(self):
+        return QGuiApplication.primaryScreen().virtualGeometry()
+
+    def _saved(self, name: str):
+        v = self.store.value(f"hud_pos/{name}")
+        try:
+            x, y = (int(float(n)) for n in str(v).split(","))
+        except (TypeError, ValueError):
+            return None
+        v = self.screen_rect()                           # a monitor that's gone: keep it on the screens there are
+        return (min(max(x, v.left()), v.right() - 80), min(max(y, v.top()), v.bottom() - 40))
+
+    def _apply_saved(self):
+        h = self.store.value("hud_pos/panel_h")
+        if h:
+            self.panel.setFixedHeight(max(260, min(int(float(h)), self.screen_rect().height())))
+        for name, (layer, _) in self.movable().items():
+            pos = self._saved(name)
+            if pos is None:
+                continue
+            if name == "card":
+                self._card_pos = pos
+            elif name == "action":
+                self._action_pos = (pos[0], pos[1] + self.action.height())
+            layer.move(*pos)
+
+    def save_place(self, name: str):
+        layer = self.movable()[name][0]
+        self.store.setValue(f"hud_pos/{name}", f"{layer.x()},{layer.y()}")
+        if name == "panel":
+            self.store.setValue("hud_pos/panel_h", self.panel.height())
+        elif name == "card":
+            self._card_pos = (layer.x(), layer.y())
+        elif name == "action":
+            self._action_pos = (layer.x(), layer.y() + layer.height())
+
+    def reset_place(self, name: str):
+        self.store.remove(f"hud_pos/{name}")
+        if name == "panel":
+            self.store.remove("hud_pos/panel_h")
+        self._place()
+
+    def reset_all(self):
+        self.store.remove("hud_pos")
+        self._place()
+
+    def arrange(self, on: bool):
+        """Arrange mode on / off (menu, voice). On: every panel shows with a frame you can drag; off: places kept and
+        clicks go through the panels again."""
+        on = bool(on)
+        if on == self.arranging:
+            return
+        self.arranging = on
+        tr = getattr(getattr(self.orch, "lang", None), "stt_language", "en") == "tr"
+        if on:
+            self.on = True
+            self._voice_hide.stop()
+            self._card_hide.stop()
+            if not self.card.isVisible():
+                self.card.set("Bilgi kartı" if tr else "Info card",
+                              [{"label": "Hava, liste, git durumu…" if tr else "Weather, lists, git status…"}])
+                self.card.move(*self._card_pos)
+            if not self.action.isVisible():
+                self.action.set("Onay istekleri burada çıkar." if tr else "Approval requests show up here.")
+                self.action.move(self._action_pos[0], self._action_pos[1] - self.action.height())
+            for name, (layer, label) in self.movable().items():
+                layer.set_arrange(True, name, label)
+            if self._bar is None:
+                self._bar = ArrangeBar(self, tr)
+            self._bar.adjustSize()
+            g = QGuiApplication.primaryScreen().availableGeometry()
+            self._bar.move(g.left() + (g.width() - self._bar.width()) // 2, g.top() + 12)
+            self._bar.show()
+            self._bar.raise_()
+            log.info("HUD: arrange mode on")
+        else:
+            for name, (layer, _) in self.movable().items():
+                layer.set_arrange(False)
+            for layer in (self.card, self.action, self.voice):
+                layer.fade(False)
+            if self._bar is not None:
+                self._bar.hide()
+            log.info("HUD: arrange mode off")
+            self._tick()
 
     # ---- the app's interface
     def setVisible(self, on: bool):
+        if not on and self.arranging:
+            self.arrange(False)
         self.on = bool(on)
         if self.on:
             self._tick()
@@ -846,7 +1072,7 @@ class Hud(QObject):
             if s == "listening":
                 self.heard = ""
             self.said = ""
-        if not self.on or self.gaming:
+        if not self.on or self.gaming or self.arranging:
             return
         if s in ("listening", "speaking", "thinking"):
             self._voice_hide.stop()
@@ -862,6 +1088,8 @@ class Hud(QObject):
     def _on_confirm(self, description: str):
         if not self.on:
             return
+        if self.arranging:
+            self.arrange(False)                          # a real approval: out of arrange mode, so it can be clicked
         self.action.set(description)
         self.action.move(self._action_pos[0], self._action_pos[1] - self.action.height())
         self.action.fade(True)
@@ -880,6 +1108,8 @@ class Hud(QObject):
 
     # ---- context cards
     def show_card(self, title: str, rows, seconds: float = 10.0):
+        if self.arranging:
+            return
         self.card.set(title, list(rows or []))
         self.card.move(*self._card_pos)
         self.card.fade(True)
@@ -929,6 +1159,11 @@ class Hud(QObject):
         self.panel.vals["ram"] = mem.percent
         self.panel.vals["third"] = self._third_value()
         self.sections = self._collect()
+        if self.arranging:                               # everything stays on screen while you move it
+            self.live.rows = self.live_rows()
+            self.panel.update()
+            self.live.update()
+            return
         self._check_alerts(mem)
         working = bool(self.execution_tree(only_live=True))
         if self.gaming:
