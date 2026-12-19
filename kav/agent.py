@@ -403,6 +403,7 @@ class Mission:
         max_cost = float(acfg.get("max_cost_usd", 3))
         client = anthropic.AsyncAnthropic()
         messages: list[dict] = [{"role": "user", "content": prompt}]
+        from . import usage as usage_log
         from .llm.claude import estimate_cost
         while True:
             await self._resume.wait()
@@ -420,8 +421,10 @@ class Mission:
                                               output_config={"effort": acfg.get("effort", "high")},
                                               cache_control={"type": "ephemeral"}) as stream:
                 msg = await stream.get_final_message()
-            self.cost += estimate_cost(model, msg.usage)
             u = msg.usage
+            cost = estimate_cost(model, u)
+            self.cost += cost
+            usage_log.record("mission", model, u, cost)
             self.tokens += (u.input_tokens or 0) + (u.output_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0)
             messages.append({"role": "assistant", "content": msg.content})
             if msg.stop_reason == "pause_turn":

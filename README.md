@@ -92,6 +92,14 @@ things on your PC, with your approval for anything risky.
 
 ## Setup
 
+**With the installer:** once a version is on the [releases page](https://github.com/Ener001/kav-assistant/releases), download
+`KavSetup.exe` and run it. It needs no administrator rights, installs for your Windows user only, and downloads the Python
+packages (several hundred MB) while it runs. It isn't code-signed, so Windows SmartScreen warns about it, and Smart App Control
+(if it's on) may block it; then use the manual way below. Kav looks for a new version once a day (`updates.check`) and installs
+it only when you click.
+
+**By hand:**
+
 Requires Python 3.11+ (tested with 3.12) on Windows 10 2004+ / 11.
 
 ```powershell
@@ -469,7 +477,26 @@ Kav works on top of Microsoft Defender. It warns you only about **real** threats
   instructions. The approval step is the real safeguard against prompt injection, so keep it on.
 - Every tool call, and every approval or denial, is appended to `logs/actions.jsonl`.
 
-To add a tool, drop a function into any module under `kav/tools/`:
+### Connected apps (MCP)
+
+Kav can use other apps through [MCP](https://modelcontextprotocol.io): menu → **Connected apps**. Notion, Linear, Todoist and
+Sentry open their own sign-in page in your browser; GitHub needs an access token you make there; any other MCP address or a
+local MCP program can be added too (`services:` in `config.yaml`). Then just ask: "find my meeting notes in Notion".
+
+- Sign-ins are kept encrypted for your Windows user, in `data/services/`.
+- Anything an app doesn't clearly mark as read-only asks you first, also with `safety.never_ask` on.
+- Apps are only added by you, from the menu or the config: a web page or a message can't connect one.
+- If an app connects but never answers, your antivirus may be the cause: web shields that open HTTPS traffic (AVG, for
+  example) can garble MCP answers.
+
+### Dashboard
+
+Menu → **Dashboard**: what Kav did, the estimated API cost per day, the most used tools and the latest problems. It reads the
+logs on your PC and sends nothing anywhere.
+
+### Adding a tool
+
+Drop a function into any module under `kav/tools/`:
 
 ```python
 @registry.tool("say_time", "Tell the current time.", {}, risk="safe")
@@ -501,6 +528,15 @@ won't fire on "2609". Example (shutdown in 10 s; `shutdown /a` cancels):
     say: "Shutting down in ten seconds."
     action: {type: powershell, command: "shutdown.exe /s /t 10"}
 ```
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python -m unittest discover -s tests -t .
+```
+
+They open no windows and call no outside service; GitHub runs them on every push. Pushing a tag such as `v0.2.0` also builds,
+tries out and publishes the installer (`packaging/`, `.github/workflows/release.yml`).
 
 ## Adding a language
 

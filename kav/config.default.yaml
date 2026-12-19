@@ -426,3 +426,18 @@ antivirus:
   # "scan my downloads", "is my PC infected?". Your own antivirus (if any) keeps doing its job.
   enabled: true
   watch_downloads: true             # scan new programs / archives / scripts in Downloads as they arrive
+
+services:
+  # Apps Kav can use through MCP (Notion, Linear, Todoist, Sentry, GitHub...). Easiest: the menu -> Connected apps, which
+  # opens the app's own sign-in page. Sign-ins are kept encrypted in data/services/. Anything that isn't clearly
+  # read-only asks you first, also with safety.never_ask.
+  timeout_s: 60
+  servers: {}
+  # servers:
+  #   Docs: {url: "https://example.com/mcp"}                              # a web service (sign in from the menu)
+  #   Work: {url: "https://example.com/mcp", token_env: WORK_TOKEN}       # an access token you put in .env
+  #   Files: {command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "C:/Notes"], ask: always}
+  #       # a program on this PC; env: {API_KEY: NAME_IN_DOTENV} hands it a key from .env
+
+updates:
+  check: true                     # ask GitHub once a day if there's a new version; it's only installed when you click

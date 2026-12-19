@@ -1,0 +1,77 @@
+name: installer
+
+# Started by hand: builds KavSetup.exe and tries it, for download from the run. A tag such as v0.2.0: also makes the release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  build:
+    needs: tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: |
+          $v = [regex]::Match((Get-Content kav/__init__.py -Raw), '__version__ = "([\d.]+)"').Groups[1].Value
+          if (-not $v) { throw "no version" }
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$v") { throw "the tag isn't v$v" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Python's own installer
+        run: |
+          Invoke-WebRequest https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe -OutFile python-setup.exe
+          $sig = Get-AuthenticodeSignature python-setup.exe
+          if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Python Software Foundation") { throw "bad signature" }
+      - name: Build
+        run: |
+          git archive HEAD -o source.zip
+          Expand-Archive source.zip source
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=${{ steps.v.outputs.version }}" "/DSource=$PWD\source" "/DPythonSetup=$PWD\python-setup.exe" packaging\kav.iss
+          if ($LASTEXITCODE) { throw "build failed" }
+      - name: Install it, start its Python, uninstall it
+        timeout-minutes: 30
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Kav"
+          $p = Start-Process dist\KavSetup.exe "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=setup.log" -Wait -PassThru
+          if ($p.ExitCode) { Get-Content setup.log -Tail 60; throw "setup ended with $($p.ExitCode)" }
+          Push-Location $app
+          & .venv\Scripts\python.exe -c "import kav.app; from kav.tools import load_builtin_tools; from kav import updater; assert updater.mark_version() == '${{ steps.v.outputs.version }}'; print(len(load_builtin_tools().tools), 'tools')"
+          if ($LASTEXITCODE) { throw "the installed Kav doesn't load" }
+          Pop-Location
+          "mine: 1" | Set-Content "$app\config.yaml"
+          $u = Start-Process "$app\unins000.exe" "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($u.ExitCode) { throw "uninstall ended with $($u.ExitCode)" }
+          if (Test-Path "$app\.venv") { throw "left its environment behind" }
+          if (-not (Test-Path "$app\config.yaml")) { throw "deleted the user's settings" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KavSetup
+          path: dist/KavSetup.exe
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KavSetup
+      - run: gh release create "$GITHUB_REF_NAME" KavSetup.exe --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -8,6 +8,7 @@ import time
 
 import anthropic
 
+from .. import usage as usage_log
 from ..self_improve import lessons_prompt
 from . import SYSTEM_PROMPT, AgentCallbacks, AuthError, RefusedError, persona_text
 
@@ -39,9 +40,12 @@ def _price(model: str):
 
 def estimate_cost(model: str, usage) -> float:
     pin, pout, pread, pwrite = _price(model)
-    return ((usage.input_tokens or 0) * pin + (usage.output_tokens or 0) * pout +
-            (getattr(usage, "cache_read_input_tokens", 0) or 0) * pread +
-            (getattr(usage, "cache_creation_input_tokens", 0) or 0) * pwrite) / 1e6
+    n_in, n_read = usage.input_tokens or 0, getattr(usage, "cache_read_input_tokens", 0) or 0
+    n_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    more = 5 if "haiku-5" in model and n_in + n_read + n_write > 100_000 else 1      # Haiku 5.5's long-prompt price
+    searches = getattr(getattr(usage, "server_tool_use", None), "web_search_requests", 0) or 0        # $10 per 1,000
+    return more * (n_in * pin + (usage.output_tokens or 0) * pout + n_read * pread + n_write * pwrite) / 1e6 + \
+        searches * 0.01
 
 
 class ClaudeAgent:
@@ -230,6 +234,7 @@ class ClaudeAgent:
             return
         cost = estimate_cost(self.model, u)
         self.spent += cost
+        usage_log.record("chat", self.model, u, cost)
         log.info("tokens: in %s, cached %s (+%s written), out %s · ~$%.4f (session ~$%.3f) [%s]",
                  u.input_tokens, getattr(u, "cache_read_input_tokens", 0), getattr(u, "cache_creation_input_tokens", 0),
                  u.output_tokens, cost, self.spent, self.model)

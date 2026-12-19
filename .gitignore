@@ -5,3 +5,5 @@ config.yaml
 .env
 data/
 models/
+installed.json
+dist/

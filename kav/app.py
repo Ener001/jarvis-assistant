@@ -607,6 +607,8 @@ def main():
     train_menu.addAction(train_tr)
     train_menu.addAction(train_en)
     nice.item(acts["Train my face…"], "face")
+    from .ui.extras import Extras
+    extras = Extras(nice, orch, bus, cfg, settings, app.quit, tr_)      # dashboard, connected apps, updates  # noqa: F841
     nice.item(cfg_action, "config")
     nice.item(hist_action, "history")
     nice.item(logs_action, "logs")

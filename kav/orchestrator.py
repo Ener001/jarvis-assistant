@@ -1274,6 +1274,8 @@ class Orchestrator:
         self.ctx.extra["on_background_done"] = lambda t: self._call(self._on_background_done, t)
         self.ctx.extra["restart"] = self.bus.restart_requested.emit
         self.ctx.extra["orch"] = self
+        from .services import Services
+        self.services = self.ctx.extra["services"] = Services(cfg)     # connected apps (MCP); each connects when first used
         from .security import Guard
         self.guard = Guard(self)
         self._notes: list[str] = []           # things to say once Kav is free (finished background tasks)
@@ -1386,6 +1388,7 @@ class Orchestrator:
             await self.remote.stop()
         if getattr(self, "browser", None):
             await self.browser.stop()
+        await self.services.close()
         if self.camera is not None:
             await asyncio.to_thread(self.camera.stop)
         self.router.stop()

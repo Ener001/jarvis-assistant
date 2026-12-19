@@ -97,7 +97,10 @@ async def _run(ctx, tid: str, task: str):
                 msg = await stream.get_final_message()
             u = msg.usage
             from ..llm.claude import estimate_cost
-            t["cost"] = t.get("cost", 0.0) + estimate_cost(model, u)
+            from .. import usage as usage_log
+            cost = estimate_cost(model, u)
+            usage_log.record("research", model, u, cost)
+            t["cost"] = t.get("cost", 0.0) + cost
             t["tokens"] = t.get("tokens", 0) + (u.input_tokens or 0) + (u.output_tokens or 0)
             t["steps"] = t.get("steps", 0) + sum(1 for blk in msg.content if blk.type == "server_tool_use")
             if msg.stop_reason == "pause_turn":            # long server-side tool use: let it continue

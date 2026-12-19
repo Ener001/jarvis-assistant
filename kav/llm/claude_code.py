@@ -21,6 +21,7 @@ import secrets
 import shutil
 from pathlib import Path
 
+from .. import usage as usage_log
 from ..config import ROOT_DIR
 from ..self_improve import lessons_prompt
 from . import SYSTEM_PROMPT, AgentCallbacks, persona_text
@@ -354,6 +355,7 @@ class ClaudeCodeAgent:
                 u = ev.get("usage") or {}
                 log.info("subscription turn: in %s, cached %s, out %s (no API tokens)", u.get("input_tokens"),
                          u.get("cache_read_input_tokens"), u.get("output_tokens"))
+                usage_log.record("subscription", CLI_MODELS.get(self.model, self.model), u)
                 return "".join(shown) or text
 
     def _classify(self, text: str, default: str, status=None) -> ProUnavailable:
