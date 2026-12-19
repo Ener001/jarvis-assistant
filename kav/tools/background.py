@@ -33,7 +33,9 @@ PERSON = """
 This task is about a person: an open-source profile from public pages, with a source for everything.
 How:
 1. Work out which person is meant. Names are shared: use the context given, and compare employer, place, field and dates
-   between sources. If several people fit and nothing settles it, list the candidates in a line each and stop there.
+   between sources. If several people fit and nothing settles it, don't pick one and don't mix them: list the candidates
+   in a line each (job, company or school, city only as they state it themselves) and stop there; SPOKEN then asks
+   which one it is, naming what would settle it.
 2. Search the name with the context in several ways and languages: official and employer pages, university and
    publication records, company registers, reputable news, interviews, talks, and the public professional profiles and
    accounts the person runs themselves.
@@ -146,19 +148,23 @@ async def start_background_task(ctx, task: str, learn_as: str = ""):
     "Research in detail who someone is ('X kim, detaylı anlat', 'bu kişiyi araştır', 'look into X'): a profile from "
     "public sources with links, made in the background. Public figures: career, official social media accounts, what "
     "they did lately. An old friend ('eski arkadaşım X ne yapıyor'): old_friend=true, what they do now and "
-    "where to write to them; ask first for what tells them apart (school, city, years). Others: their professional side only. The user themselves ('beni araştır'): about_me=true, everything "
-    "public about them and how to clean it up. Private details (address, phone, family, whereabouts) are not looked up. Pass the context the user gave; if it's a common "
-    "name without any, ask where they know the person from first. For a one-line 'who is X' a quick web search is enough. "
+    "where to write to them. Others: their professional side only. "
+    "For anyone who isn't a public figure, first ASK the user what tells them apart (how they know them, surname, school or "
+    "company, city, years) and pass the answers as context; if the result lists several candidates, ask which one and call "
+    "it again with that. The user themselves ('beni araştır'): about_me=true, everything "
+    "public about them and how to clean it up. Private details (address, phone, family, whereabouts) are not looked up. For a one-line 'who is X' a quick web search is enough. "
     "Don't use it to find out who a face in a picture or an anonymous account is.",
     {"name": {"type": "string"},
      "context": {"type": "string", "description": "What tells them apart: job, company, city, field, a public profile link"},
      "question": {"type": "string", "description": "Optional: what the user especially wants to know"},
+     "public_figure": {"type": "boolean", "description": "true only for someone widely known (politician, artist, athlete, "
+                       "well-known executive, researcher or creator)"},
      "old_friend": {"type": "boolean", "description": "true when the user wants to reconnect with someone they know"},
      "about_me": {"type": "boolean", "description": "true only when the user asks about themselves"}},
     ["name"],
 )
 async def who_is(ctx, name: str, context: str = "", question: str = "", about_me: bool = False,
-                 old_friend: bool = False):
+                 old_friend: bool = False, public_figure: bool = False):
     if len(name.strip()) < 2:
         raise ToolError("Who should I look up?")
     task = f"Who is {name.strip()}?" + (f" Context: {context.strip()}." if context.strip() else "") + \
@@ -166,9 +172,12 @@ async def who_is(ctx, name: str, context: str = "", question: str = "", about_me
     owner = str((ctx.cfg.get("persona") or {}).get("owner_name", "") or "").strip().lower()
     if about_me and owner and owner.split()[0] in name.lower().split():
         task += " This is about the user themselves: show what can be found about them."
+    elif not public_figure and len(context.split()) < 2:
+        raise ToolError("Not started: many people share a name. Ask the user first, in one or two short questions, what tells "
+                        "this person apart: where they know them from, the surname if it's missing, school or company, "
+                        "city, rough age or years, field of work. Then call this again with the answers in context. If the "
+                        "user doesn't know any of it, say that a search by name alone would mix up different people.")
     elif old_friend:
-        if not context.strip():
-            raise ToolError("Ask first how the user knows them (school, city, years, job): many people share a name.")
         task += " This is an old friend the user wants to get back in touch with."
     return _start(ctx, task, person=True)
 
