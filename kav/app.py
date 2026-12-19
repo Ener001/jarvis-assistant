@@ -174,6 +174,55 @@ def main():
     arrange_action.triggered.connect(lambda: (on_hud(True), hud.arrange(True)))
     bus.hud_arrange.connect(lambda on: (on_hud(True), hud.arrange(on)))   # "panelleri taşı"
     menu.addAction(arrange_action)
+
+    # --- HUD widgets: add your own small cards and icons
+    from .ui.widgets import KINDS, find_app, parse_date  # noqa: F401
+    board = hud.board
+    widget_actions: list[QAction] = []
+    W = board.L
+
+    def add_widget(kind: str, **extra):
+        on_hud(True)
+        board.add(kind, **extra)
+
+    def ask(title: str, label: str) -> str:
+        from PySide6.QtWidgets import QInputDialog
+        text, ok = QInputDialog.getText(None, title, label)
+        return text.strip() if ok else ""
+
+    def add_app_icon():
+        name = ask(W("İkon ekle", "Add an icon"), W("Uygulama adı ya da site (ör. WhatsApp, youtube.com):",
+                                                  "App name or website (e.g. WhatsApp, youtube.com):"))
+        if name:
+            on_hud(True)
+            board.add_app(name)
+
+    def add_note():
+        text = ask(W("Not ekle", "Add a note"), W("Not:", "Note:"))
+        if text:
+            add_widget("note", text=text[:300])
+
+    def add_countdown():
+        when = ask(W("Geri sayım ekle", "Add a countdown"), W("Tarih (ör. 05.01.2027 ya da 05.01.2027 14:00):",
+                                                           "Date (e.g. 2027-01-05 or 2027-01-05 14:00):"))
+        if not when:
+            return
+        if parse_date(when) is None:
+            tray.showMessage("HUD", W("Bu tarihi anlayamadım.", "I couldn't read that date."), QSystemTrayIcon.Warning, 5000)
+            return
+        add_widget("countdown", date=when, text=ask(W("Geri sayım ekle", "Add a countdown"), W("Ne için?", "What for?"))[:60])
+    for w_kind, w_info in KINDS.items():
+        if w_info[4]:
+            a = QAction(board.label(w_kind), menu, checkable=True, checked=board.has(w_kind))
+            a.setData(w_kind)
+            a.triggered.connect(lambda on, k=w_kind: add_widget(k) if on else board.remove_like(k))
+            widget_actions.append(a)
+    board.changed.connect(lambda: [a.setChecked(board.has(a.data())) for a in widget_actions])
+    for w_text, w_fn in ((W("Uygulama ya da site ikonu ekle…", "Add an app or website icon…"), add_app_icon),
+                         (W("Not ekle…", "Add a note…"), add_note), (W("Geri sayım ekle…", "Add a countdown…"), add_countdown)):
+        a = QAction(w_text, menu)
+        a.triggered.connect(lambda _=False, f=w_fn: f())
+        widget_actions.append(a)
     if hud_on:
         QTimer.singleShot(1200, hud.show)
 
@@ -473,6 +522,11 @@ def main():
     nice.item(text_action, "text", "", "Status, what you said and the answer under the orb")
     nice.item(hud_action, "hud", key("hud"), "Clock, weather, schedule, calls and system on the screen edge")
     nice.item(arrange_action, "", "", "Drag the panels away from what you're working on")
+    widget_menu = nice.submenu(W("HUD widget'ları", "HUD widgets"), "hud", W(
+        "Kendi ikonlarını ve kartlarını ekle; sürükle, sağ tıkla: boyut / kaldır",
+        "Add your own icons and cards; drag them, right-click one for its size or to remove it"))
+    for a in widget_actions:
+        widget_menu.addAction(a)
     nice.item(video_action, "video", "", f"{cfg.assistant_name} sees you through the webcam")
     nice.item(gesture_action, "video", "", "Open your palm to the webcam: a menu opens; point, pinch or hold to pick, "
                                            "fist to close")

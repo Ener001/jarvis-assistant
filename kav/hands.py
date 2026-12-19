@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -388,14 +389,14 @@ class Settings:
 
 def trees_from_cfg(g: dict | None, lang: str) -> dict:
     """{"right": [...], "left": [...]}: each hand's own menu. right: / left: in the config, else items: for
-    both, else the built-in ones."""
+    both, else the built-in ones. Then that hand's remove: and add: lists change the top ring (see _edit_ring)."""
     g = g or {}
-    items = lambda v: [i for i in (v or []) if isinstance(i, dict)]   # noqa: E731
-    common = items(g.get("items"))
+    common = _menu_items(g.get("items"))
     out = {}
     for side in ("right", "left"):
-        h = g.get(side)
-        out[side] = (items(h.get("items")) if isinstance(h, dict) else []) or common or default_items(lang, side)
+        h = g.get(side) if isinstance(g.get(side), dict) else {}
+        tree = _menu_items(h.get("items")) or common or default_items(lang, side)
+        out[side] = _edit_ring(tree, h.get("remove"), h.get("add"))
     return out
 
 
@@ -810,3 +811,144 @@ def default_items(lang: str, side: str = "right") -> list[dict]:
         {"icon": "✨", "label": L("Yeni sohbet", "New chat"), "action": {"type": "new_conversation"}},
         {"icon": "✋", "label": L("Sus", "Stop"), "action": {"type": "stop"}},
     ]
+
+
+# ---------------------------------------------------------------- one-line entries (config.yaml)
+_SIMPLE_WORDS = {"app": "app", "aç": "app", "ask": "ask", "sor": "ask", "look": "look", "bak": "look",
+                 "timer": "timer", "sayaç": "timer", "music": "music", "müzik": "music", "listen": "listen",
+                 "dinle": "listen", "stop": "stop", "sus": "stop", "new": "new", "yeni": "new"}
+_RING_KEYS = {"icon", "label", "action", "items", "slider", "back"}
+
+
+def _low(s: str) -> str:
+    """Lower case; the Turkish dotted capital İ becomes i (a plain I becomes i, as in English)."""
+    return s.replace("İ", "i").lower()
+
+
+def _icon_label(text: str) -> tuple[str | None, str]:
+    """"🎵 Müzik" -> ("🎵", "Müzik"): the first word is the icon when it has no letters or digits; else None."""
+    word, _, rest = text.strip().partition(" ")
+    if word and not any(c.isalnum() for c in word):
+        return word, rest.strip()
+    return None, text.strip()
+
+
+def _as_list(v) -> list:
+    return [] if v is None else v if isinstance(v, list) else [v]
+
+
+def _key_names(combo: str) -> list[str] | None:
+    """["ctrl", "c"] for "ctrl+c" if every part is a key pyautogui presses (the keys action), else None."""
+    try:
+        import pyautogui                                  # lazy: only for entries that could be key names
+    except Exception as e:
+        log.warning("hand menu: keyboard keys not available (%s)", e)
+        return None
+    valid = {str(k).lower() for k in pyautogui.KEYBOARD_KEYS}
+    names = combo.split("+")
+    return names if all(n in valid for n in names) else None
+
+
+def _simple_action(what: str, label: str) -> tuple[str, dict] | None:
+    """(default icon, action) for the "what it does" part of a one-line entry, or None if it isn't understood."""
+    if not what:
+        return None
+    low = _low(what)
+    domain = r"(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?"
+    if re.fullmatch(r"https?://\S+", low) or re.fullmatch(domain, low):
+        url = what if low.startswith("http") else "https://" + what
+        return "🌐", {"type": "tool", "name": "open_url", "args": {"url": url}}
+    m = re.match(r"([^\s:]+)\s*:?\s*(.*)$", what)          # the first word (or "ask:" with a colon), then the rest
+    if m is None:
+        return None
+    word, rest = _SIMPLE_WORDS.get(_low(m.group(1))), m.group(2).strip()
+    if word is None:                                     # a key combination: ctrl+c, win+shift+s, f5, volumeup
+        combo = re.sub(r"\s*\+\s*", "+", low)
+        names = _key_names(combo) if re.fullmatch(r"[a-z0-9_+]+", combo) else None
+        return ("⌨", {"type": "keys", "keys": names}) if names else None
+    if word == "app" and rest:
+        return "🚀", {"type": "tool", "name": "open_application", "args": {"name": rest}}
+    if word == "ask" and rest:
+        return "💬", {"type": "prompt", "prompt": rest, "with_screen": False}
+    if word == "look" and rest:
+        return "👁", {"type": "prompt", "prompt": rest, "with_screen": True}
+    if word == "music" and rest:
+        return "🎵", {"type": "music", "query": rest, "kind": "playlist"}
+    if word == "timer":
+        try:
+            minutes = float(rest.replace(",", "."))
+        except ValueError:
+            return None
+        if not (math.isfinite(minutes) and minutes > 0):
+            return None
+        return "⏲", {"type": "tool", "name": "set_timer", "args": {"seconds": int(minutes * 60), "label": label}}
+    plain = {"listen": ("🎙", {"type": "listen"}), "stop": ("✋", {"type": "stop"}),
+             "new": ("✨", {"type": "new_conversation"})}
+    if word in plain and rest.lower() in ("", "sohbet", "chat"):
+        return plain[word]
+    return None
+
+
+def simple_item(entry) -> dict | None:
+    """A menu item from one line, "[emoji ]Label = what it does" (a complete dict is returned as it is):
+    app NAME / aç NAME, a web address or a bare domain, ask / sor TEXT (ask: also with a colon), look / bak TEXT
+    (with the screen), timer N / sayaç N (minutes), music TEXT / müzik TEXT, listen / dinle, stop / sus,
+    new / yeni, and key combinations such as ctrl+c or f5. None, with a warning, if it can't be understood."""
+    if isinstance(entry, dict):
+        return entry
+    parts = re.split(r"\s*=\s*", entry, maxsplit=1) if isinstance(entry, str) else []
+    if len(parts) != 2:
+        log.warning("hand menu: %r isn't 'Label = what it does'; skipped", entry)
+        return None
+    head, label = _icon_label(parts[0])
+    found = _simple_action(parts[1].strip(), label) if label else None
+    if found is None:
+        log.warning("hand menu: couldn't understand %r; skipped", entry)
+        return None
+    default, action = found
+    return {"icon": head or default, "label": label, "action": action}
+
+
+def _menu_item(entry) -> dict | None:
+    """simple_item, plus a sub-ring {"Title": [entries]} (icon 📂 unless the title starts with one) and
+    items inside a ring given as mappings."""
+    if isinstance(entry, dict):
+        if len(entry) == 1 and isinstance(next(iter(entry.values())), list) and not set(entry) & _RING_KEYS:
+            (title, sub), = entry.items()
+            head, label = _icon_label(str(title))
+            if not label:
+                log.warning("hand menu: a sub-ring needs a title; skipped %r", entry)
+                return None
+            return {"icon": head or "📂", "label": label, "items": _menu_items(sub)}
+        if isinstance(entry.get("items"), list):
+            return {**entry, "items": _menu_items(entry["items"])}
+        return entry
+    return simple_item(entry)
+
+
+def _menu_items(entries) -> list[dict]:
+    """The usable items of a list of entries (lines, mappings, sub-rings); the others are skipped."""
+    if not isinstance(entries, list):
+        return []
+    return [it for it in (_menu_item(e) for e in entries) if it is not None]
+
+
+def _edit_ring(tree: list[dict], remove, add) -> list[dict]:
+    """The top ring with a hand's remove: labels taken out and its add: entries put in (an added item with the
+    label of an existing one replaces it in place). Nothing set: the same list."""
+    if not remove and not add:
+        return tree
+    gone = {_low(str(r)).strip() for r in _as_list(remove)}
+
+    def names(it: dict) -> set[str]:
+        return {_low(str(it.get("label", ""))).strip(), _low(f"{it.get('icon', '')} {it.get('label', '')}").strip()}
+
+    ring = [it for it in tree if not names(it) & gone]
+    for entry in _menu_items(_as_list(add)):
+        label = _low(str(entry.get("label", ""))).strip()
+        at = next((i for i, it in enumerate(ring) if _low(str(it.get("label", ""))).strip() == label), None)
+        if at is None:
+            ring.append(entry)
+        else:
+            ring[at] = entry
+    return ring

@@ -156,6 +156,44 @@ async def hud_tool(ctx, on: bool, arrange: bool = False):
     return "HUD panels " + ("shown." if on else "hidden.")
 
 
+async def hud_widget_tool(ctx, action: str, kind: str = "", name: str = "", text: str = "", date: str = "",
+                          corner: str = "top-left", size: str = "medium"):
+    """Add / remove the small HUD widgets (ui/widgets.py)."""
+    import asyncio
+    from .tools import ToolError
+    from .ui.widgets import KINDS, find_app, parse_date
+    board = getattr(getattr(ctx.extra.get("orch"), "hud", None), "board", None)
+    if board is None:
+        raise ToolError("The HUD isn't available.")
+    if action == "list":
+        have = [f"{w.kind}: {w.spec.get('name') or w.spec.get('text') or ''}".strip(": ") for w in list(board.items.values())]
+        return f"On the HUD: {', '.join(have) or 'no widgets yet'}. Kinds you can add: {', '.join(KINDS)}."
+    if action == "remove":
+        if not (kind or name):
+            raise ToolError("Which one? Give kind and / or name (action=list shows them).")
+        board.do.emit({"action": "remove", "kind": kind, "name": name})
+        return "Removed (if it was there)."
+    if kind not in KINDS:
+        raise ToolError(f"Unknown kind. One of: {', '.join(KINDS)}.")
+    req = {"action": "add", "kind": kind, "corner": corner, "size": size}
+    if kind == "app":
+        app = await asyncio.to_thread(find_app, name) if name.strip() else None
+        if app is None:
+            raise ToolError(f"No app or website called {name!r} found. Use the name in the Start menu or a web address.")
+        req.update(app)
+    elif kind == "note":
+        if not text.strip():
+            raise ToolError("What should the note say? Give text.")
+        req["text"] = text.strip()[:300]
+    elif kind == "countdown":
+        if parse_date(date) is None:
+            raise ToolError("Give date as YYYY-MM-DD or YYYY-MM-DD HH:MM.")
+        req.update(date=date, text=(text or name).strip()[:60])
+    ctx.bus.hud_changed.emit(True)
+    board.do.emit(req)
+    return f"Added at the {corner}. The user can drag it, and right-click it to resize or remove it."
+
+
 async def show_card_tool(ctx, title: str, rows: list, seconds: float = 10):
     orch = ctx.extra.get("orch")
     emit = getattr(orch, "hud_card", None)
@@ -185,6 +223,19 @@ def _register():
          "seconds": {"type": "number", "description": "How long to show it (3-60, default 10)"}},
         ["title", "rows"],
     )(show_card_tool)
+    registry.tool(
+        "hud_widget",
+        "Add or remove the user's own small widgets on the HUD: an app or website icon (kind app, with name; WhatsApp's "
+        "shows the unread count), clock, weather, battery, system, network, disk, media, messages, agenda, lists, talk, "
+        "note (text), countdown (date, text). action=list: what's there.",
+        {"action": {"type": "string", "enum": ["add", "remove", "list"]},
+         "kind": {"type": "string", "enum": ["app", "clock", "weather", "battery", "system", "network", "disk", "media",
+                                             "messages", "agenda", "lists", "talk", "note", "countdown"]},
+         "name": {"type": "string", "description": "kind app: the app's name or a web address"},
+         "text": {"type": "string"}, "date": {"type": "string", "description": "YYYY-MM-DD or YYYY-MM-DD HH:MM"},
+         "corner": {"type": "string", "enum": ["top-left", "top-right", "bottom-left", "bottom-right", "top", "bottom",
+                                               "left", "right"]},
+         "size": {"type": "string", "enum": ["small", "medium", "large"]}}, ["action"])(hud_widget_tool)
     registry.tool("hud", "Show or hide the HUD info panels on the screen edge (clock, weather, schedule, calls, "
                          "tasks, system). arrange=true: let the user move the panels with the mouse (when they're in the way).",
                   {"on": {"type": "boolean"}, "arrange": {"type": "boolean"}}, ["on"])(hud_tool)

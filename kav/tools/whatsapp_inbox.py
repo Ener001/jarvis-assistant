@@ -38,6 +38,13 @@ def _row_texts(row) -> tuple[str, str]:
 
 _SUFFIXES = ("pinned chat", "muted chat", "sabitlenmiş sohbet", "sessize alınmış sohbet")
 
+_UNREAD_NOW: dict[str, int] = {}       # chat -> unread messages at the last look (muted chats left out)
+
+
+def unread_total() -> int:
+    return sum(_UNREAD_NOW.values())
+
+
 INBOX: collections.deque = collections.deque(maxlen=40)     # newest last: dict(name, text, count, group, time)
 
 
@@ -122,6 +129,8 @@ class InboxWatcher:
                     now[msg["name"]] = msg
         finally:
             UI_LOCK.release()
+        global _UNREAD_NOW
+        _UNREAD_NOW = {n: m["count"] for n, m in now.items() if not m["muted"]}
         first = self._seen is None
         seen = self._seen or {}
         new = []

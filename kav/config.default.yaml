@@ -249,10 +249,23 @@ gestures:
   right:                          # the right hand's menu
     close_after_pick: true
     items: []                     # [] = the built-in one
+    add: []                       # extra items for the top ring (one-line examples below)
+    remove: []                    # labels to take out of the top ring, e.g. [Kilitle]
   left:                           # the left hand's menu
     close_after_pick: false
     items: []
+    add: []
+    remove: []
   # items: [...] here (not under right/left) = the same menu for both hands.
+  # Easy way: one line per item, "[emoji ]Label = what it does" (also inside items: and sub-rings):
+  #   - "YouTube = youtube.com"                 -> opens the web page
+  #   - "Hesap = app Calculator"                -> opens an app (aç Spotify works too)
+  #   - "Hava = ask hava nasıl?"                -> asks Kav (look TEXT: with the screen)
+  #   - "Çay = timer 3"                         -> a 3 minute timer (sayaç 0.5 works too)
+  #   - "Lo-fi = music lofi focus"              -> plays music (müzik TEXT works too)
+  #   - "Ekran al = win+shift+s"                -> presses keys (ctrl+c, f5, volumeup, ...)
+  # add: ["YouTube = youtube.com", {Oyunlar: ["Steam = app Steam", "Discord = app Discord"]}]   a sub-ring
+  # remove: [Kilitle] takes an item out; an added item with the same label replaces it.
   # An item is one of
   #   {icon, label, action}            -> does something
   #   {icon, label, items: [...]}      -> opens a sub-ring (as deep as you like; "Back" is added to it)

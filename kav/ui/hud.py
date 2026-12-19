@@ -978,6 +978,8 @@ class Hud(QObject):
         for name, (layer, label) in self.movable().items():
             layer.grip = Grip(layer, name, label)       # always on: drag a panel by its tab, no arrange mode needed
         self._place()
+        from .widgets import Board
+        self.board = Board(self)                          # the small widgets you add yourself
         bus = orch.bus
         bus.state_changed.connect(self._on_state)
         bus.mic_level.connect(self._on_level)
@@ -1116,6 +1118,7 @@ class Hud(QObject):
         if self.on:
             self._tick()
         else:
+            self.board.show(False)
             for layer in (self.ring, self.voice, self.panel, self.alert_card, self.game, self.live):
                 layer.fade(False)
 
@@ -1130,11 +1133,11 @@ class Hud(QObject):
 
     def set_theme(self, name: str):
         self.accent, self.glass = THEMES.get(name, THEMES["kav"])
-        for layer in self._layers:
+        for layer in (*self._layers, *self.board.items.values()):
             layer.update()
 
     def winIds(self) -> set[int]:
-        return {int(layer.winId()) for layer in self._layers if layer.isVisible()}
+        return {int(layer.winId()) for layer in (*self._layers, *self.board.items.values()) if layer.isVisible()}
 
     # ---- state
     def state_color(self, voice: bool = False) -> QColor:
@@ -1248,6 +1251,9 @@ class Hud(QObject):
         self.panel.vals["ram"] = mem.percent
         self.panel.vals["third"] = self._third_value()
         self.sections = self._collect()
+        self.board.show(not self.gaming)
+        if not self.gaming:
+            self.board.feed()
         if self.arranging:                               # everything stays on screen while you move it
             self.live.rows = self.live_rows()
             self.live.fit()

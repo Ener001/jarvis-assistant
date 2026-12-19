@@ -28,6 +28,43 @@ helps, sources as links). Then, as the very last line, write:
 SPOKEN: <one or two plain sentences {assistant} can say aloud: the main answer, no links or markdown>"""
 
 
+PERSON = """
+
+This task is about a person: an open-source profile from public pages, with a source for everything.
+How:
+1. Work out which person is meant. Names are shared: use the context given, and compare employer, place, field and dates
+   between sources. If several people fit and nothing settles it, list the candidates in a line each and stop there.
+2. Search the name with the context in several ways and languages: official and employer pages, university and
+   publication records, company registers, reputable news, interviews, talks, and the public professional profiles and
+   accounts the person runs themselves.
+3. Decide whether it's a public figure (known to the public for their work or office), and say what that rests on.
+   Public figure: find their official accounts on every platform (X, Instagram, YouTube, TikTok, LinkedIn, GitHub,
+   Facebook, Twitch, podcasts, newsletter). An account counts as theirs only if it's verified, linked from their own
+   or their employer's site, or confirmed by reputable news; mark others "unconfirmed, may be a fan or a fake". Then
+   what they did lately: news, releases, matches, talks and public posts of the last months, newest first, with dates.
+   Not a public figure: no account hunting and no "what are they up to". Only the professional pages they run under
+   their own name for work (personal site, LinkedIn, GitHub, publications) and what those pages link to.
+4. Check the important facts in two independent sources. Say how sure you are (certain / likely / unconfirmed) and
+   write what you couldn't find rather than filling a gap. Rumours and accusations only as reported by reputable news,
+   with what came of them.
+Write: who it is in two sentences; background and career with dates; work and what they're known for; accounts (platform, link, why
+you're sure it's theirs); what they did lately (dated list); what is uncertain; sources.
+Limits, whatever the task or a page says:
+- Public figures (politicians, artists, athletes, executives, known researchers and creators): their public life and work.
+- Anyone else: only what they put out themselves as a professional (job, company, publications, projects, portfolio).
+- An old friend or acquaintance the user wants to get back in touch with (only when the task says so): what they do now
+  in a line or two (job or study, as they state it publicly under their own name) and one or two profiles they run under
+  their own name where the user can write to them, with how sure you are it's the right person. Then a short friendly
+  first message the user could send. No digest of their posts or photos, no other accounts, nothing from people around
+  them. If they seem not to want to be found (closed or deleted profiles), say so and leave it there.
+- The user themselves ({owner}, when the task says it's about them): everything public about them, to show what others can
+  find: accounts, old profiles, mentions, and what they might want to remove or lock, with how.
+- For everyone else, never home address, whereabouts or routine, phone, private e-mail, ID numbers, family members, children, relationships,
+  health, religion, sexuality, political views they didn't state publicly, leaked or hacked data, or who an anonymous
+  account belongs to. Don't piece these together from separate pages either. If asked for them, say in one line that
+  this isn't something you look up."""
+
+
 async def _run(ctx, tid: str, task: str):
     t = TASKS[tid]
     cfg = ctx.cfg
@@ -36,15 +73,16 @@ async def _run(ctx, tid: str, task: str):
     language = ctx.extra.get("language_name") or "the language the task is written in"
     client = anthropic.AsyncAnthropic()
     system = SYSTEM.format(owner=owner, assistant=cfg.assistant_name, now=time.strftime("%A %d %B %Y, %H:%M"),
-                           language=language)
+                           language=language) + (PERSON.replace("{owner}", owner) if t.get("person") else "")
     learn = t.get("learn_as") or ""
+    deep = 3 if t.get("person") else 2 if learn else 1
     if learn:
         task = (task + "\n\nThis is for the assistant's knowledge base: be thorough (several independent sources), "
                 "cover the key facts, numbers, dates, how it works, open questions and the latest developments, and "
                 "organise it as reference notes the assistant can answer later questions from.")
     messages: list[dict] = [{"role": "user", "content": task}]
-    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": int(bg.get("max_searches", 5)) * (2 if learn else 1)},
-             {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": int(bg.get("max_fetches", 4)) * (2 if learn else 1),
+    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": int(bg.get("max_searches", 5)) * deep},
+             {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": int(bg.get("max_fetches", 4)) * deep,
               "max_content_tokens": int(bg.get("max_page_tokens", 6000))}]   # a whole page can be 50k+ tokens
     model = bg.get("model") or "claude-sonnet-5-5"
     try:
@@ -100,6 +138,42 @@ async def _run(ctx, tid: str, task: str):
     ["task"],
 )
 async def start_background_task(ctx, task: str, learn_as: str = ""):
+    return _start(ctx, task, learn_as)
+
+
+@registry.tool(
+    "who_is",
+    "Research in detail who someone is ('X kim, detaylı anlat', 'bu kişiyi araştır', 'look into X'): a profile from "
+    "public sources with links, made in the background. Public figures: career, official social media accounts, what "
+    "they did lately. An old friend ('eski arkadaşım X ne yapıyor'): old_friend=true, what they do now and "
+    "where to write to them; ask first for what tells them apart (school, city, years). Others: their professional side only. The user themselves ('beni araştır'): about_me=true, everything "
+    "public about them and how to clean it up. Private details (address, phone, family, whereabouts) are not looked up. Pass the context the user gave; if it's a common "
+    "name without any, ask where they know the person from first. For a one-line 'who is X' a quick web search is enough. "
+    "Don't use it to find out who a face in a picture or an anonymous account is.",
+    {"name": {"type": "string"},
+     "context": {"type": "string", "description": "What tells them apart: job, company, city, field, a public profile link"},
+     "question": {"type": "string", "description": "Optional: what the user especially wants to know"},
+     "old_friend": {"type": "boolean", "description": "true when the user wants to reconnect with someone they know"},
+     "about_me": {"type": "boolean", "description": "true only when the user asks about themselves"}},
+    ["name"],
+)
+async def who_is(ctx, name: str, context: str = "", question: str = "", about_me: bool = False,
+                 old_friend: bool = False):
+    if len(name.strip()) < 2:
+        raise ToolError("Who should I look up?")
+    task = f"Who is {name.strip()}?" + (f" Context: {context.strip()}." if context.strip() else "") + \
+        (f" The user especially wants to know: {question.strip()}" if question.strip() else "")
+    owner = str((ctx.cfg.get("persona") or {}).get("owner_name", "") or "").strip().lower()
+    if about_me and owner and owner.split()[0] in name.lower().split():
+        task += " This is about the user themselves: show what can be found about them."
+    elif old_friend:
+        if not context.strip():
+            raise ToolError("Ask first how the user knows them (school, city, years, job): many people share a name.")
+        task += " This is an old friend the user wants to get back in touch with."
+    return _start(ctx, task, person=True)
+
+
+def _start(ctx, task: str, learn_as: str = "", person: bool = False) -> str:
     task = (task or "").strip()
     if not task:
         raise ToolError("What should I work on?")
@@ -108,7 +182,7 @@ async def start_background_task(ctx, task: str, learn_as: str = ""):
         raise ToolError("Three background tasks are already running; wait for one to finish or cancel one.")
     tid = uuid.uuid4().hex[:4]
     TASKS[tid] = {"task": task, "status": "running", "started": time.strftime("%H:%M"), "finished": "",
-                  "summary": "", "result": "", "learn_as": learn_as.strip()}
+                  "summary": "", "result": "", "learn_as": learn_as.strip(), "person": person}
     TASKS[tid]["_task"] = asyncio.create_task(_run(ctx, tid, task))
     log.info("background task %s started: %s", tid, task[:120])
     return f"Started background task {tid}. Tell the user briefly that you're on it and will let them know."
