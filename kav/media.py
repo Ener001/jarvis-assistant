@@ -25,13 +25,26 @@ $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMa
 $cur = $mgr.GetCurrentSession()
 """
 
-_LIST = _HEAD + r"""
+# Players set the position only now and then (Chrome: when a video starts, pauses or is skipped), with the time they set
+# it: while it plays, the time since then is added. Otherwise the counter jumps back to 0:00 at every read.
+_POS = r"""
+function PosNow($status, $rate, $pos, $len, $updated) {
+  if ($status -eq 'Playing') {
+    $age = ([DateTimeOffset]::UtcNow - $updated).TotalSeconds
+    if ($age -gt 0 -and $age -lt 86400) { $pos += $age * $(if ($rate) { $rate } else { 1 }) }
+  }
+  if ($len -gt 0 -and $pos -gt $len) { $pos = $len }
+  [int][Math]::Floor($pos)
+}
+"""
+
+_LIST = _HEAD + _POS + r"""
 $out = @()
 foreach ($s in $mgr.GetSessions()) {
   $p = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
   $i = $s.GetPlaybackInfo(); $tl = $s.GetTimelineProperties()
   $out += [pscustomobject]@{app=$s.SourceAppUserModelId; title=$p.Title; artist=$p.Artist; album=$p.AlbumTitle;
-    status=[string]$i.PlaybackStatus; pos=[int]$tl.Position.TotalSeconds; len=[int]$tl.EndTime.TotalSeconds;
+    status=[string]$i.PlaybackStatus; pos=(PosNow ([string]$i.PlaybackStatus) $i.PlaybackRate $tl.Position.TotalSeconds $tl.EndTime.TotalSeconds $tl.LastUpdatedTime); len=[int]$tl.EndTime.TotalSeconds;
     current=($cur -ne $null -and $s.SourceAppUserModelId -eq $cur.SourceAppUserModelId)}
 }
 ConvertTo-Json -Compress -InputObject @($out)
