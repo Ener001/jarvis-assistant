@@ -1,11 +1,12 @@
 """A small always-on-top box for typing commands to Kav instead of speaking them.
 
 Shown/hidden from the tray menu ("Type a command") or the type hotkey (default Ctrl+Alt+T).
-Enter sends, Esc hides, ↑/↓ walk through what you typed before.
+Enter sends, Esc hides, ↑/↓ walk through what you typed before. Right-click opens Kav's menu (with text selected: cut /
+copy / paste as usual). Drag it by its edge; it stays where you put it, also after a restart.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, QSettings, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QWidget
 
@@ -21,6 +22,7 @@ QPushButton#hide { background: transparent; color: #8794ad; padding: 6px 6px; }
 
 class TypeBox(QWidget):
     visibility_changed = Signal(bool)
+    menu_requested = Signal(QPoint)        # right-click: the app opens Kav's menu there
 
     def __init__(self, orchestrator, placeholder: str = ""):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -33,6 +35,7 @@ class TypeBox(QWidget):
         self._history: list[str] = []
         self._hist_i = 0
         self._drag = None
+        self._moved = False
 
         name = getattr(getattr(orchestrator, "cfg", None), "assistant_name", "Kav")
         self.edit = QLineEdit(placeholderText=placeholder or f"Type a command for {name}…  (Enter = send, Esc = hide)")
@@ -46,7 +49,36 @@ class TypeBox(QWidget):
         lay.addWidget(self.edit, 1)
         lay.addWidget(send)
         lay.addWidget(hide)
-        self._placed = False
+        self.store = QSettings("Kav", "Kav")
+        self._placed = self._restore_place()
+        self.edit.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.edit.customContextMenuRequested.connect(self._edit_menu)
+
+    def _edit_menu(self, pos: QPoint):
+        at = self.edit.mapToGlobal(pos)
+        if self.edit.hasSelectedText():
+            m = self.edit.createStandardContextMenu()
+            m.setAttribute(Qt.WA_DeleteOnClose)
+            m.popup(at)
+        else:
+            self.menu_requested.emit(at)
+
+    def contextMenuEvent(self, e):
+        self.menu_requested.emit(e.globalPos())
+
+    def _restore_place(self) -> bool:
+        """Back where it was dragged to, if that's still on a screen."""
+        try:
+            x, y = (int(n) for n in str(self.store.value("typebox_pos")).split(","))
+        except ValueError:
+            return False
+        self.adjustSize()
+        for s in QGuiApplication.screens():
+            g = s.availableGeometry()
+            if g.contains(x + self.width() // 2, y + self.height() // 2):
+                self.move(min(max(x, g.left()), g.right() - self.width()), min(max(y, g.top()), g.bottom() - self.height()))
+                return True
+        return False
 
     # ------------------------------------------------------------ show / hide
     def open(self, near: QWidget | None = None):
@@ -110,7 +142,10 @@ class TypeBox(QWidget):
     def mouseMoveEvent(self, e):
         if self._drag is not None and e.buttons() & Qt.LeftButton:
             self.move(e.globalPosition().toPoint() - self._drag)
-            self._placed = True
+            self._placed = self._moved = True
 
     def mouseReleaseEvent(self, e):
         self._drag = None
+        if self._moved:
+            self._moved = False
+            self.store.setValue("typebox_pos", f"{self.x()},{self.y()}")

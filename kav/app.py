@@ -644,6 +644,7 @@ def main():
     tray.show()
     window.setContextMenuPolicy(Qt.CustomContextMenu)
     window.customContextMenuRequested.connect(lambda pos: menu.exec(window.mapToGlobal(pos)))
+    typebox.menu_requested.connect(lambda at: menu.exec(at))
 
     def notify(title: str, message: str):
         log.warning("%s: %s", title, message)

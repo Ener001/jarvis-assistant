@@ -45,6 +45,61 @@ def _get_start_apps() -> list[dict]:
     return _start_apps
 
 
+def is_web_app(app_id: str) -> bool:
+    """A website Chrome / Edge installed as an app ("Spotify" next to the real Spotify)."""
+    return "._crx_" in app_id.lower() or "!" not in app_id and app_id.lower().startswith(("chrome.", "msedge.", "brave."))
+
+
+def apps_by_name() -> dict[str, dict]:
+    """Start menu apps by lower-case name. Two with the same name: the installed app, not its website version."""
+    out: dict[str, dict] = {}
+    for a in _get_start_apps():
+        if not a.get("Name") or not a.get("AppID"):
+            continue
+        old = out.get(a["Name"].lower())
+        if old is None or (is_web_app(old["AppID"]) and not is_web_app(a["AppID"])):
+            out[a["Name"].lower()] = a
+    return out
+
+
+def app_window(app_id: str) -> int:
+    """The open window of a Start menu app (0 = none): by its program file, or by the app id Windows has for the window."""
+    exe = app_id.replace("/", "\\").rsplit("\\", 1)[-1].lower() if app_id.lower().endswith(".exe") else ""
+    found: list[int] = []
+
+    def check(hwnd, _):
+        if found or not win32gui.IsWindowVisible(hwnd) or not win32gui.GetWindowText(hwnd) or win32gui.GetWindow(hwnd, win32con.GW_OWNER):
+            return
+        try:
+            if exe:
+                hit = psutil.Process(win32process.GetWindowThreadProcessId(hwnd)[1]).name().lower() == exe
+            else:
+                from win32com.propsys import propsys, pscon
+                store = propsys.SHGetPropertyStoreForWindow(hwnd, propsys.IID_IPropertyStore)
+                hit = str(store.GetValue(pscon.PKEY_AppUserModel_ID).GetValue() or "").lower() == app_id.lower()
+        except Exception:
+            return
+        if hit:
+            found.append(hwnd)
+    win32gui.EnumWindows(check, None)
+    return found[0] if found else 0
+
+
+def open_or_show(target: str):
+    """Open an app; if it's already open, bring its window to the front instead (also from the taskbar)."""
+    prefix = "shell:AppsFolder\\"
+    hwnd = app_window(target[len(prefix):]) if target.startswith(prefix) else 0
+    if hwnd:
+        try:
+            if win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            win32gui.SetForegroundWindow(hwnd)
+            return
+        except Exception:                                # Windows didn't allow it: starting it shows it as well
+            pass
+    os.startfile(target)
+
+
 def _launch(target: str):
     if target.startswith("shell:") or target.endswith(":") or "://" in target:
         os.startfile(target)
@@ -63,8 +118,7 @@ def open_application(ctx, name: str) -> str:
     if key in ALIASES:
         _launch(ALIASES[key])
         return f"Launched {name}."
-    apps = _get_start_apps()
-    names = {a["Name"].lower(): a for a in apps if a.get("Name")}
+    names = apps_by_name()
     match = names.get(key)
     if not match:
         contains = [n for n in names if key in n]

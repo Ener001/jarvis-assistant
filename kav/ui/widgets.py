@@ -66,8 +66,8 @@ def find_app(name: str) -> dict | None:
         url = name if "://" in name else "https://" + name
         host = (urllib.parse.urlparse(url).hostname or url).removeprefix("www.")
         return {"name": host, "target": url}
-    from ..tools.desktop import _get_start_apps
-    apps = {a["Name"].lower(): a for a in _get_start_apps() if a.get("Name") and a.get("AppID")}
+    from ..tools.desktop import apps_by_name
+    apps = apps_by_name()
     key = name.lower()
     hit = apps.get(key)
     if hit is None:
@@ -217,9 +217,9 @@ class Widget(Layer):
     def clicked(self, at: QPointF):
         if self.kind in ("app", "messages"):
             target = self.spec.get("target") or self.board.whatsapp_target()
-            import os
+            from ..tools.desktop import open_or_show
             try:
-                os.startfile(target)
+                open_or_show(target)
             except OSError as err:
                 self.hud.orch.bus.notify.emit(self.spec.get("name") or "HUD", str(err))
         elif self.kind == "talk":
